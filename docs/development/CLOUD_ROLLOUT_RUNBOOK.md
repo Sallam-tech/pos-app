@@ -1,6 +1,6 @@
 # Cloud sync rollout runbook (Part 4)
 
-Date: 26 November 2026. Status: **prepared, nothing run against production.** Every step marked OWNER needs the owner's own hands or explicit approval. No service-role key and no database password is ever needed by the apps or by Claude.
+Date: 26 November 2026. Status: **installers built and verified; production Supabase NOT yet set up (checked 26 Nov: cloud functions missing, anonymous sign-ins off).** Every step marked OWNER needs the owner's own hands or explicit approval. No service-role key and no database password is ever needed by the apps or by Claude.
 
 ## A. Before production (already done on staging)
 - Part 1 cloud tables and functions: verified on staging (`vitest run --config vitest.cloud.config.mts`, 9 tests).
@@ -14,7 +14,12 @@ Date: 26 November 2026. Status: **prepared, nothing run against production.** Ev
 5. Optional hardening, needs approval: `REVOKE EXECUTE ON FUNCTION public.rls_auto_enable() FROM anon, authenticated, public;` after confirming nothing of yours uses it.
 6. Give Claude only: the project URL and the **publishable** key (never the service-role key or database password).
 
-## C. Build the installers (after B, approval needed to build against production)
+## C. Installers (built 26 Nov 2026, unsigned, point at production `wdmwoustjglgkjpmoslb`)
+- Shop: `build/shop-1.0.0-cloud-20261126b/installers-cde59665-2ce6-4587-b14d-a1ec958f9f90/ShopPOS-1.0.0-win-x64-setup.exe`, SHA-256 `181462f34348f81e6eadb05f3eb1c38fb923f9721a768ddf86140fd7bef02659`. Release 1.0.0, same AppId and data folder as before (owner decision: rebuild as 1.0.0). Packaged smoke test PASS 8/8, including "cloud sync status is Admin-only and starts disconnected".
+- Owner viewer: `build/remote-1.0.0-20261126/installers/ShopPOSRemote-1.0.0-win-x64-setup.exe`, SHA-256 `18bbe29d38c0924ea106305b455d6b17734cbd10bd0152b09fdf07313558682e`, Electron 45.4.1.
+- Do NOT hand out `build/remote-staging-20261126` (staging project, older Electron).
+
+### How they were built
 - Viewer: `remote\build-remote.ps1 -ElectronDirectory D:\POS-build-tools\electron -NodeExecutable D:\POS-build-tools\node\node.exe -InnoCompiler D:\POS-build-tools\inno\ISCC.exe -CloudConfig <production cloud.json> -OutputDirectory build\remote-<date>`. `cloud.json` holds only `url` and `publishableKey`.
 - Shop: a new Shop POS build that includes cloud sync. **Decision needed:** `desktop/build-shop.ps1` is locked to release `1.0.0` and data folder `ShopPOSData\1.0.0`. Either (a) rebuild as 1.0.0 and install over the existing 1.0.0 (app replaced, shop data kept, to be proved on a copy first), or (b) use the existing reviewed-update path (`build-reviewed-update.ps1`). Do not change release identity or data-folder rules without approval.
 - Record SHA-256 of each installer. Both are unsigned (Windows SmartScreen warns once).

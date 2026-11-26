@@ -1,4 +1,4 @@
-﻿import assert from "node:assert/strict";
+import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
 import {randomUUID,randomBytes,createHash} from "node:crypto";
 import {mkdirSync,readFileSync,writeFileSync} from "node:fs";
@@ -68,6 +68,8 @@ try{
  assert.deepEqual((await request(live,"SALESPERSON","/api/pos/sales/"+sold.value.id,staff)).value,sold.value);
  const saved=await request(live,"SALESPERSON","/api/pos/sales?query="+encodeURIComponent("äpfel"),staff);assert.equal(saved.status,200);assert.equal(saved.value.items.length,1);check("real process restart retains protected keys/accounts/financial history and revokes old session without sale replay");
  const backup=await request(live,"ADMIN","/api/admin/backups/status",admin);assert.equal(backup.status,200);assert.equal(backup.value.configured,true);check("protected backup configuration reopens after restart");
+ const cloud=await request(live,"ADMIN","/api/admin/cloud/status",admin);assert.equal(cloud.status,200);assert.ok(["NOT_CONNECTED","NOT_CONFIGURED"].includes(cloud.value.state));assert.equal(cloud.value.connected,false);assert.doesNotMatch(JSON.stringify(cloud.value),/token|publishable|password/i);
+ const cloudStaff=await request(live,"SALESPERSON","/api/admin/cloud/status",staff);assert.notEqual(cloudStaff.status,200);check("cloud sync status is Admin-only and starts disconnected ("+cloud.value.state+")");
  const manualId=randomUUID(),manual=await request(live,"ADMIN","/api/admin/backups/manual",admin,{key:manualId,password:passwords.ADMIN});assert.equal(manual.status,202,JSON.stringify(manual.value));
  async function finished(id,expected){const until=Date.now()+120000;while(Date.now()<until){const r=await request(live,"ADMIN","/api/admin/backups/jobs/"+id,admin);assert.equal(r.status,200);if(r.value.state===expected)return r.value;if(r.value.state==="FAILED")throw Error("Original backup job failed; retained "+id);await delay(500);}throw Error("Original backup job unconfirmed; retained "+id);}
  await finished(manualId,"SNAPSHOT_VERIFIED");
