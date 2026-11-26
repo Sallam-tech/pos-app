@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { ApiError, type Api, type RecordType } from "./api";
-import { freshness, num, pkr, today, when, whenIso } from "./format";
+import { freshness, num, pkr, storage, today, when, whenIso } from "./format";
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any -- records are rendered defensively
 const message = (e: unknown) => e instanceof ApiError
@@ -42,11 +42,12 @@ export function StatusBanner({ status }: { status: Json | undefined }) {
       {f === "stale" && <Notice tone="warn">The shop computer has not sent data for a while. It may be off or without internet. You are seeing the last copy.</Notice>}
       {f === "never" && <Notice tone="warn">The shop has not sent any data yet. Connect the shop computer in Devices.</Notice>}
       {status.rebuilding && <Notice>The shop is sending a fresh full copy. You still see the previous complete copy.</Notice>}
+      {(() => { const s = storage(status.storageBytes); return s && s.level !== "ok" && <Notice tone={s.level === "full" ? "error" : "warn"}>Cloud space is {s.percent}% used ({s.mb} MB of 500 MB on the free plan). Plan an upgrade or ask your developer to archive old records before it fills; the shop itself keeps working.</Notice>; })()}
     </div>
   );
 }
 
-export function Overview({ api }: { api: Api }) {
+export function Overview({ api, status }: { api: Api; status?: Json }) {
   const d = today(), m = d.slice(0, 7);
   const { data, error, busy } = useLoad(async () => ({ day: await api.get("day", d), month: await api.get("month", m), shop: await api.get("shop", "shop") }), [api, d, m]);
   return (
@@ -69,6 +70,7 @@ export function Overview({ api }: { api: Api }) {
           <Stat label="Stock value" value={pkr(data.shop.inventory.stockValuePaisa)} /><Stat label="Products" value={num(data.shop.inventory.activeProducts)} />
           <Stat label="Low stock" value={num(data.shop.inventory.lowStock)} tone="warn" /><Stat label="Out of stock" value={num(data.shop.inventory.outOfStock)} tone="bad" />
         </div></>}
+        {(() => { const s = storage(status?.storageBytes); return s && <><h3>Cloud</h3><div className="stats"><Stat label="Cloud space used" value={s.mb + " MB of 500 MB (" + s.percent + "%)"} tone={s.level === "ok" ? undefined : s.level === "warn" ? "warn" : "bad"} /></div></>; })()}
       </>}
     </section>
   );

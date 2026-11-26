@@ -49,8 +49,10 @@ export function createCloudClient(config: ShopCloudConfig, fetcher: typeof fetch
     if (r.status === 200) return takeSession(r.body);
     throw r.status === 400 || r.status === 401 || r.status === 403 ? new CloudError("AUTH", r.status) : classify(r.status);
   }
+  // One refresh at a time: a refresh token is single-use, so two parallel refreshes would retire the session.
+  let refreshing: Promise<void> | undefined;
   async function bearer() {
-    if (!access || access.expiresAtMs - Date.now() < 60000) await refresh();
+    if (!access || access.expiresAtMs - Date.now() < 60000) await (refreshing ??= refresh().finally(() => { refreshing = undefined; }));
     return access!.token;
   }
   async function rpc<T>(name: string, args: Record<string, unknown> = {}, timeoutMs?: number): Promise<T> {

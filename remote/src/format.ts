@@ -23,3 +23,12 @@ export function freshness(lastReceivedAt: unknown, nowMs = Date.now()): "fresh" 
   return nowMs - t > 10 * 60 * 1000 ? "stale" : "fresh";
 }
 export const today = (now = new Date()): string => new Intl.DateTimeFormat("en-CA", { timeZone: KARACHI }).format(now);
+
+/** Supabase Free allows 500 MB of database. Warn from 70 % so there is time to act; never silently drop data. */
+export const FREE_DATABASE_BYTES = 500 * 1024 * 1024;
+export function storage(bytes: unknown): { mb: string; percent: number; level: "ok" | "warn" | "full" } | null {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n < 0) return null;
+  const percent = Math.round((n / FREE_DATABASE_BYTES) * 100);
+  return { mb: (n / (1024 * 1024)).toFixed(1), percent, level: percent >= 90 ? "full" : percent >= 70 ? "warn" : "ok" };
+}

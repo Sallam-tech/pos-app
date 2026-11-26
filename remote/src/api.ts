@@ -54,8 +54,10 @@ export function createApi(config: Config, store: SessionStore, fetcher: typeof f
     if (r.status === 400 || r.status === 401 || r.status === 403) { access = undefined; refreshToken = undefined; await store.save(null); throw new ApiError("AUTH", r.status); }
     throw new ApiError(kindOf(r.status), r.status);
   }
+  // Refresh tokens are single-use: parallel screens share one refresh instead of retiring each other's session.
+  let refreshing: Promise<void> | undefined;
   async function bearer() {
-    if (!access || access.expiresAtMs - Date.now() < 60000) await refresh();
+    if (!access || access.expiresAtMs - Date.now() < 60000) await (refreshing ??= refresh().finally(() => { refreshing = undefined; }));
     return access!.token;
   }
   const strong = () => !!access && claim(access.token, "aal") === "aal2";

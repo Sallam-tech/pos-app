@@ -6,6 +6,10 @@ import {
 } from "./projection";
 import { freshProgress, type Pending, type Progress, type SyncState, type SyncStateStore } from "./sync-state";
 import { CloudSourceUnavailable, type CloudSource } from "./source";
+import type { HashStore } from "./hash-store";
+
+export const CHECK_EVERY_MS = 24 * 60 * 60 * 1000;
+const entityHash = (e: Entity) => sha256Hex(JSON.stringify(e));
 
 // The cloud accepts 1 MB per batch; stay well below it so slow links and retries stay cheap.
 export const TARGET_BATCH_BYTES = 600_000;
@@ -17,6 +21,7 @@ export interface PublisherStatus {
   generation: number | null; seq: number; phase: "REBUILD" | "LIVE" | null; waitingBatch: boolean;
   lastSuccessMs: number | null; lastAsOf: string | null; lastCheckedMs: number | null;
   lastError: CycleResult["error"] | null; rebuilds: number;
+  lastCheckMs: number | null; checking: boolean; lastCheckRepaired: number;
 }
 
 /**
@@ -27,15 +32,17 @@ export interface PublisherStatus {
 export function createPublisher(options: {
   source: CloudSource; client: CloudClient; store: SyncStateStore;
   now?: () => number; restartGapMs?: number; maxBatchesPerCycle?: number;
+  hashes?: HashStore; checkEveryMs?: number;
 }) {
   const { source, client, store } = options;
   const now = options.now ?? Date.now;
   const gap = options.restartGapMs ?? 60_000, maxBatches = options.maxBatchesPerCycle ?? 20;
+  const hashes = options.hashes, checkEvery = options.checkEveryMs ?? CHECK_EVERY_MS;
   let state: SyncState | null = store.load();
   let lastRestartMs = 0, lastCheckedMs: number | null = null, lastError: PublisherStatus["lastError"] = null, rebuilds = 0;
   let running: Promise<CycleResult> | undefined;
   const persist = (next: SyncState) => { state = next; store.save(next); };
-  const fresh = (generation: number): SyncState => ({ format: "SHOP_CLOUD_SYNC_STATE_V1", ...freshProgress(generation), pending: null });
+  const fresh = (generation: number): SyncState => { hashes?.keepOnly(generation); return { format: "SHOP_CLOUD_SYNC_STATE_V1", ...freshProgress(generation), pending: null }; };
 
   async function restart(): Promise<void> {
     if (now() - lastRestartMs < gap) throw new CloudError("BUSY");
@@ -61,6 +68,10 @@ export function createPublisher(options: {
     } catch (error) {
       if (error instanceof CloudError && (error.kind === "CONFLICT" || error.kind === "BAD")) { await restart(); return; }
       throw error;
+    }
+    if (hashes) {
+      const sent = (JSON.parse(p.payload) as { entities: Entity[] }).entities;
+      hashes.record(s.generation, sent.map(e => ({ type: e.type, id: e.id, hash: entityHash(e) })));
     }
     persist({ ...p.after, format: "SHOP_CLOUD_SYNC_STATE_V1", pending: null, lastSuccessMs: now() });
     if (p.final) void purgeOld();
@@ -99,6 +110,7 @@ export function createPublisher(options: {
     const final = built.cursor === null;
     const pending = makePending(built.entities, s, s.seq + 1, final, new Date(now()).toISOString(), {
       phase: final ? "LIVE" : "REBUILD", cursor: built.cursor ?? { stage: "shop", after: null }, watermarks: built.watermarks, products: built.products,
+      ...(final ? { lastCheckMs: now(), check: null } : {}),   // a complete build is itself a full check
     });
     persist({ ...s, pending });
     await sendPending();
@@ -126,6 +138,40 @@ export function createPublisher(options: {
     return true;
   }
 
+  // The daily full check: rebuild every owner record locally, compare it with what the cloud acknowledged, and
+  // resend only the ones that differ. It repairs anything a missed change or a lost cache could leave behind.
+  const checkDue = (s: SyncState) => !!hashes && s.phase === "LIVE" && (!!s.check || now() - (s.lastCheckMs ?? 0) >= checkEvery);
+  async function checkBatch(): Promise<boolean> {
+    const s = state!;
+    const start = s.check ?? { stage: "shop" as Stage, after: null };
+    const scanned = await source.read(async r => {
+      let stage: Stage | undefined = start.stage, after = start.after, looked = 0, bytes = 0, full = false;
+      const entities: Entity[] = [];
+      while (stage && !full && looked < 400) {
+        const keys = await listStage(r, stage, after, 100);
+        if (!keys.length) { stage = advance(stage); after = null; continue; }
+        for (const key of keys) {
+          const entity = await buildOne(r, stage, key);
+          if (entity && hashes!.get(s.generation, entity.type, entity.id) !== entityHash(entity)) {
+            const size = Buffer.byteLength(JSON.stringify(entity));
+            if (entities.length && (entities.length >= MAX_ENTITIES || bytes + size > TARGET_BATCH_BYTES)) { full = true; break; }
+            entities.push(entity); bytes += size;
+          }
+          after = key; looked++;
+          if (looked >= 400) break;
+        }
+      }
+      return { entities, next: stage ? { stage, after } : null };
+    });
+    const repaired = (s.check ? s.lastCheckRepaired ?? 0 : 0) + scanned.entities.length;
+    const progress = { check: scanned.next, lastCheckRepaired: repaired, ...(scanned.next ? {} : { lastCheckMs: now() }) };
+    if (!scanned.entities.length) { persist({ ...s, ...progress }); return true; }
+    const pending = makePending(scanned.entities, s, s.seq + 1, false, new Date(now()).toISOString(), progress);
+    persist({ ...s, pending });
+    await sendPending();
+    return true;
+  }
+
   async function cycle(): Promise<CycleResult> {
     let batches = 0;
     try {
@@ -133,7 +179,8 @@ export function createPublisher(options: {
       while (batches < maxBatches) {
         const s = state!;
         const before = s.generation + ":" + s.seq;
-        const worked = s.pending ? (await sendPending(), true) : s.phase === "REBUILD" ? await rebuildBatch() : await liveBatch();
+        let worked = s.pending ? (await sendPending(), true) : s.phase === "REBUILD" ? await rebuildBatch() : await liveBatch();
+        if (!worked && checkDue(state!)) worked = await checkBatch();
         lastCheckedMs = now(); lastError = null;
         if (!worked) break;
         if (state!.generation + ":" + state!.seq !== before) batches++;
@@ -159,6 +206,7 @@ export function createPublisher(options: {
       return {
         generation: state?.generation ?? null, seq: state?.seq ?? 0, phase: state?.phase ?? null, waitingBatch: !!state?.pending,
         lastSuccessMs: state?.lastSuccessMs ?? null, lastAsOf: state?.lastAsOf ?? null, lastCheckedMs, lastError, rebuilds,
+        lastCheckMs: state?.lastCheckMs ?? null, checking: !!state?.check, lastCheckRepaired: state?.lastCheckRepaired ?? 0,
       };
     },
     /** Forget local progress (used on Disconnect); the next connection publishes a fresh stream. */

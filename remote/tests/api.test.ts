@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 import { ApiError, createApi, type StoredSession } from "../src/api";
-import { freshness, pkr, today } from "../src/format";
+import { freshness, pkr, storage, today } from "../src/format";
 
 const config = { url: "https://abcdefghijklmnopqrst.supabase.co", publishableKey: "sb_publishable_" + "x".repeat(30) };
 const jwt = (aal: string) => "h." + Buffer.from(JSON.stringify({ aal })).toString("base64url") + ".s";
@@ -87,4 +87,29 @@ test("the viewer can only call the reviewed owner functions", () => {
   const names = [...source.matchAll(/rpc<[^>]*>\("([a-z_]+)"/g)].map(m => m[1]).sort();
   expect(names).toEqual(["pos_bootstrap_owner", "pos_create_device_enrollment", "pos_owner_devices", "pos_owner_get", "pos_owner_list", "pos_owner_status", "pos_revoke_device"]);
   expect(source).not.toMatch(/pos_publish_batch|service_role|pos_claim_device/);
+});
+
+test("cloud space warns from 70 % of the free plan and is urgent from 90 %", () => {
+  const mb = 1024 * 1024;
+  expect(storage(100 * mb)).toEqual({ mb: "100.0", percent: 20, level: "ok" });
+  expect(storage(360 * mb)?.level).toBe("warn");
+  expect(storage(460 * mb)?.level).toBe("full");
+  expect(storage(undefined)).toBe(null);
+});
+
+test("screens loading at the same time share one token refresh", async () => {
+  const store = memoryStore(); await store.save({ refreshToken: "r0" });
+  let n = 0;
+  const live = new Set(["r0"]);
+  const api = createApi(config, store, fetcher(async (path, body) => {
+    if (path.includes("refresh_token")) {
+      await new Promise(r => setTimeout(r, 20));
+      if (!live.delete(body.refresh_token)) return reply(400, {});
+      n++; live.add("r" + n); return reply(200, { access_token: jwt("aal2"), refresh_token: "r" + n, expires_in: 30 });
+    }
+    return reply(200, { generation: 1, items: [], next: null });
+  }));
+  expect(await api.restore()).toBe(true);                       // first refresh; the short token is due again at once
+  await Promise.all([api.status(), api.list("invoice"), api.list("product"), api.devices()]);
+  expect(n).toBe(2);                                             // four screens, one shared refresh
 });

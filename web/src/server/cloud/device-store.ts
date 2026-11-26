@@ -18,6 +18,7 @@ const slotName = /^slot-[0-9]{8}$/;
  * goes into a NEW numbered slot, and only the previous one is kept. A half-written slot is ignored on load.
  */
 export function createDeviceStore(directory: string) {
+  let tail: Promise<unknown> = Promise.resolve();
   const slots = () => { try { return readdirSync(directory).filter(n => slotName.test(n)).sort(); } catch { return []; } };
   const valid = (v: unknown): v is DeviceRecord => {
     const r = v as DeviceRecord;
@@ -25,7 +26,7 @@ export function createDeviceStore(directory: string) {
       && typeof r.shopName === "string" && r.shopName.length <= 200 && typeof r.label === "string" && r.label.length <= 80
       && typeof r.projectHost === "string" && Number.isSafeInteger(r.connectedAtMs);
   };
-  return {
+  const store = {
     async load(): Promise<DeviceRecord | undefined> {
       for (const name of slots().reverse()) {
         try {
@@ -37,18 +38,27 @@ export function createDeviceStore(directory: string) {
       }
       return undefined;
     },
-    async save(record: DeviceRecord): Promise<void> {
+    save(record: DeviceRecord): Promise<void> {
+      // Saves run one after another so two rotations can never claim the same slot number.
+      const run = tail.then(() => write(record), () => write(record));
+      tail = run.catch(() => undefined);
+      return run;
+    },
+    async clear(): Promise<void> {
+      await tail;
+      for (const name of slots()) { try { rmSync(path.join(directory, name), { recursive: true, force: true }); } catch { /* retried on the next clear */ } }
+    },
+  };
+  return store;
+  async function write(record: DeviceRecord): Promise<void> {
       const existing = slots(), next = existing.length ? Number(existing[existing.length - 1].slice(5)) + 1 : 1;
       const slot = path.join(directory, "slot-" + String(next).padStart(8, "0"));
       mkdirSync(slot);
       await storage(slot, "initialize");
       const payload = Buffer.from(JSON.stringify(record), "utf8");
       try { await storage(slot, "seal-record", { value: payload.toString("base64") }); } finally { payload.fill(0); }
-      for (const old of existing.slice(0, -1)) { try { rmSync(path.join(directory, old), { recursive: true, force: true }); } catch { /* removed on a later save */ } }
-    },
-    async clear(): Promise<void> {
-      for (const name of slots()) { try { rmSync(path.join(directory, name), { recursive: true, force: true }); } catch { /* retried on the next clear */ } }
-    },
-  };
+      // Keep only the new slot and the one before it; anything older (including leftovers a busy file kept) goes now.
+      for (const old of slots().slice(0, -2)) { try { rmSync(path.join(directory, old), { recursive: true, force: true }); } catch { /* removed on a later save */ } }
+  }
 }
 export type DeviceStore = ReturnType<typeof createDeviceStore>;

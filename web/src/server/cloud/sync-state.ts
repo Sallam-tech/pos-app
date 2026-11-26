@@ -15,6 +15,9 @@ export interface Progress {
   products: Record<string, string>;    // product id -> "productVersion:balanceVersion" last published
   lastSuccessMs: number | null;
   lastAsOf: string | null;
+  check?: Cursor | null;               // the daily full check in progress, if any
+  lastCheckMs?: number | null;         // when the cloud copy was last proven equal to the shop
+  lastCheckRepaired?: number;          // records resent by the check now running or last finished
 }
 export interface Pending {
   seq: number;
@@ -27,6 +30,7 @@ export interface SyncState extends Progress { format: "SHOP_CLOUD_SYNC_STATE_V1"
 
 export const freshProgress = (generation: number): Progress => ({
   generation, seq: 0, phase: "REBUILD", cursor: { stage: "shop", after: null }, watermarks: null, products: {}, lastSuccessMs: null, lastAsOf: null,
+  check: null, lastCheckMs: null, lastCheckRepaired: 0,
 });
 
 const validProgress = (p: unknown): p is Progress => {
@@ -34,7 +38,9 @@ const validProgress = (p: unknown): p is Progress => {
   return !!v && Number.isSafeInteger(v.generation) && Number.isSafeInteger(v.seq) && v.seq >= 0 && (v.phase === "REBUILD" || v.phase === "LIVE")
     && !!v.cursor && STAGES.includes(v.cursor.stage) && (v.cursor.after === null || typeof v.cursor.after === "string")
     && (v.watermarks === null || (typeof v.watermarks === "object" && Object.values(v.watermarks).every(x => /^[0-9]{1,19}$/.test(x))))
-    && !!v.products && typeof v.products === "object";
+    && !!v.products && typeof v.products === "object"
+    && (v.check === undefined || v.check === null || (STAGES.includes(v.check.stage) && (v.check.after === null || typeof v.check.after === "string")))
+    && (v.lastCheckMs === undefined || v.lastCheckMs === null || Number.isSafeInteger(v.lastCheckMs));
 };
 
 /**

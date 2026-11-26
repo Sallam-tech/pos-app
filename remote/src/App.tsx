@@ -84,7 +84,7 @@ function Shell({ api, onSignOut, onNeedSetup }: { api: Api; onSignOut: () => voi
     void load(); const t = setInterval(() => void load(), 60000);
     return () => { live = false; clearInterval(t); };
   }, [api, onSignOut, onNeedSetup]);
-  const body = useMemo(() => ({ overview: <Overview api={api} />, sales: <Sales api={api} />, products: <Products api={api} />, reports: <Reports api={api} />, expenses: <Expenses api={api} />, closings: <Closings api={api} />, devices: <Devices api={api} /> }), [api]);
+  const body = useMemo(() => ({ overview: <Overview api={api} status={status} />, sales: <Sales api={api} />, products: <Products api={api} />, reports: <Reports api={api} />, expenses: <Expenses api={api} />, closings: <Closings api={api} />, devices: <Devices api={api} /> }), [api, status]);
   return (
     <div className="shell">
       <nav aria-label="Main"><h1>Shop POS Remote</h1>

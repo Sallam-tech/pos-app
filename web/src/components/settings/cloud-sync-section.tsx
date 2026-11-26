@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 type Status = {
   state: "NOT_CONFIGURED" | "NOT_CONNECTED" | "BUILDING" | "CONNECTED" | "WAITING" | "RECONNECT_NEEDED" | "PAUSED";
   connected: boolean; shopName: string | null; computerName: string | null;
-  lastSyncedAtMs: string | null; dataAsOf: string | null; changesWaiting: boolean; buildingStage: string | null; error: string | null;
+  lastSyncedAtMs: string | null; dataAsOf: string | null; changesWaiting: boolean; buildingStage: string | null; error: string | null; lastFullCheckAtMs: string | null;
 };
 const words: Record<Status["state"], string> = {
   NOT_CONFIGURED: "Not configured on this computer",
@@ -56,7 +56,8 @@ export function CloudSyncSection() {
           ["Shop", status?.shopName || "Not connected"],
           ["This computer", status?.computerName || "Not connected"],
           ["Last sent", when(status?.lastSyncedAtMs ?? null)],
-          ["Changes waiting", status?.changesWaiting ? "Yes, will send when online" : "None"]].map(([label, value]) => (
+          ["Changes waiting", status?.changesWaiting ? "Yes, will send when online" : "None"],
+          ["Last full check", when(status?.lastFullCheckAtMs ?? null)]].map(([label, value]) => (
           <div key={label} className="flex flex-wrap justify-between gap-2"><dt className="text-muted-foreground">{label}</dt><dd>{value}</dd></div>
         ))}
       </dl>

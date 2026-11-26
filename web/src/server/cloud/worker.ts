@@ -7,6 +7,7 @@ import { createPublisher, type Publisher } from "./publisher";
 import { readShopCloudConfig, type ShopCloudConfig } from "./production-link";
 import { openCloudSource, type CloudSource } from "./source";
 import { createSyncStateStore } from "./sync-state";
+import { openHashStore, type HashStore } from "./hash-store";
 
 export type CloudSyncState = "NOT_CONFIGURED" | "NOT_CONNECTED" | "BUILDING" | "CONNECTED" | "WAITING" | "RECONNECT_NEEDED" | "PAUSED";
 export interface CloudSyncStatus {
@@ -21,6 +22,7 @@ export interface CloudSyncStatus {
   readonly changesWaiting: boolean;
   readonly buildingStage: string | null;
   readonly error: string | null;
+  readonly lastFullCheckAtMs: string | null;  // when the whole cloud copy was last proven equal to the shop
 }
 export class CloudSyncRejected extends Error {
   constructor(readonly code: "NOT_CONFIGURED" | "INVALID_CODE" | "UNAVAILABLE") { super("Cloud sync unavailable."); this.name = "CloudSyncRejected"; }
@@ -44,6 +46,7 @@ export async function startCloudSync(options: {
   const devices = createDeviceStore(options.directory), store = createSyncStateStore(options.directory);
   const config = options.config ?? readShopCloudConfig();
   let record: DeviceRecord | undefined = config ? await devices.load() : undefined;
+  let hashes: HashStore | undefined;
   let client: CloudClient | undefined, source: CloudSource | undefined, publisher: Publisher | undefined;
   let stopping = false, unavailable = false;
   let flight: Promise<unknown> = Promise.resolve();
@@ -55,12 +58,15 @@ export async function startCloudSync(options: {
     try { source = await openCloudSource(options.database); } catch { unavailable = true; throw new CloudSyncRejected("UNAVAILABLE"); }
     unavailable = false;
     client = next;
-    publisher = createPublisher({ source, client: next, store });
+    hashes = openHashStore(options.directory);
+    publisher = createPublisher({ source, client: next, store, hashes });
   }
   function deactivate() {
+    try { hashes?.close(); } catch { /* already closed */ } hashes = undefined;
     client?.forget(); client = undefined; publisher = undefined;
     try { source?.close(); } catch { /* already closed */ } source = undefined;
   }
+  function forgetHashes() { try { const h = openHashStore(options.directory); h.clear(); h.close(); } catch { /* rebuilt on next connect */ } }
   if (record) { try { await activate(record); } catch { /* shown as "paused"; the shop itself is unaffected */ } }
 
   function pulse(): Promise<unknown> {
@@ -74,7 +80,7 @@ export async function startCloudSync(options: {
 
   function status(): CloudSyncStatus {
     const base = { configured: !!config, connected: !!record, shopName: record?.shopName || null, computerName: record?.label ?? null };
-    const idle = { lastSyncedAtMs: null, lastCheckedAtMs: null, dataAsOf: null, changesWaiting: false, buildingStage: null, error: null };
+    const idle = { lastSyncedAtMs: null, lastCheckedAtMs: null, dataAsOf: null, changesWaiting: false, buildingStage: null, error: null, lastFullCheckAtMs: null };
     if (!config) return { ...base, ...idle, state: "NOT_CONFIGURED" };
     if (!record) return { ...base, ...idle, state: "NOT_CONNECTED" };
     if (!publisher) return { ...base, ...idle, state: unavailable ? "PAUSED" : "RECONNECT_NEEDED", error: unavailable ? "SOURCE" : null };
@@ -88,6 +94,7 @@ export async function startCloudSync(options: {
       lastCheckedAtMs: s.lastCheckedMs === null ? null : String(s.lastCheckedMs),
       dataAsOf: s.lastAsOf, changesWaiting: s.waitingBatch,
       buildingStage: s.phase === "REBUILD" ? "Sending the first full copy" : null, error: s.lastError ?? null,
+      lastFullCheckAtMs: s.lastCheckMs === null ? null : String(s.lastCheckMs),
     };
   }
 
@@ -100,7 +107,7 @@ export async function startCloudSync(options: {
       const clean = cleanConnectCode(code);
       const name = typeof label === "string" && label.trim() ? label.trim().slice(0, 60) : "Shop computer";
       await flight.catch(() => undefined);
-      deactivate(); store.clear(); await devices.clear(); record = undefined;
+      deactivate(); store.clear(); forgetHashes(); await devices.clear(); record = undefined;
       const enrolling = createCloudClient(config, options.fetcher);
       let latest = "";
       const meta = { shopName: "", label: name, projectHost: config.projectHost, connectedAtMs: Date.now() };
@@ -123,7 +130,7 @@ export async function startCloudSync(options: {
     },
     async disconnect(): Promise<CloudSyncStatus> {
       await flight.catch(() => undefined);
-      deactivate(); store.clear(); await devices.clear(); record = undefined;
+      deactivate(); store.clear(); forgetHashes(); await devices.clear(); record = undefined;
       return status();
     },
     async syncNow(): Promise<CloudSyncStatus> {

@@ -10,6 +10,7 @@ import { createPublisher } from "../../src/server/cloud/publisher";
 import { createSyncStateStore } from "../../src/server/cloud/sync-state";
 import { CloudError, type CloudClient } from "../../src/server/cloud/client";
 import { fakeCloud } from "../helpers/fake-cloud";
+import { openHashStore } from "../../src/server/cloud/hash-store";
 import { detectChanges, readProductVersions, readWatermarks } from "../../src/server/cloud/projection";
 beforeAll(seed);
 
@@ -164,5 +165,38 @@ test("the observer connection cannot write to the shop database", async () => {
       await expect(source.read(async r => r.all("UPDATE products SET name='x'"))).rejects.toThrow();
       await expect(source.read(async r => r.all("DELETE FROM sales"))).rejects.toThrow();
     } finally { source.close(); }
+  } finally { await f.g.close(); }
+});
+
+test("the daily full check finds and resends a change the live detector missed, and nothing when all is equal", async () => {
+  const f = await ready();
+  try {
+    await f.sale(productId);
+    const dir = directory(), source = await openCloudSource(f.config.database), cloud = fakeCloud(), store = createSyncStateStore(dir), hashes = openHashStore(dir);
+    let clock = Date.now();
+    const publisher = createPublisher({ source, client: cloud.client, store, hashes, now: () => clock });
+    try {
+      await publisher.run();
+      expect(publisher.status().lastCheckMs).toBe(clock);           // a complete first copy counts as a check
+      const sent = cloud.batches();
+      clock += 25 * 60 * 60 * 1000;
+      expect((await publisher.run()).outcome).toBe("IDLE");             // everything equal: the check sends nothing
+      expect(cloud.batches()).toBe(sent);
+      expect(publisher.status()).toMatchObject({ lastCheckMs: clock, lastCheckRepaired: 0, checking: false });
+      // Simulate a missed change: a new sale whose rows the saved marks already claim to cover.
+      await f.sale(productId, "2");
+      const saved = store.load()!;
+      const marks = await source.read(async r => ({ w: await readWatermarks(r), p: await readProductVersions(r) }));
+      store.save({ ...saved, watermarks: marks.w, products: marks.p });
+      const blind = createPublisher({ source, client: cloud.client, store, hashes, now: () => clock });
+      expect((await blind.run()).outcome).toBe("IDLE");                  // the live detector cannot see it
+      const before = cloud.byType("invoice").length;
+      clock += 25 * 60 * 60 * 1000;
+      await blind.run();
+      expect(cloud.byType("invoice")).toHaveLength(before + 1);
+      expect(blind.status().lastCheckRepaired).toBeGreaterThanOrEqual(1);
+      const day = cashDay(), local = await createReportsService(f.g, 41).overview(f.admin, { from: day, to: day });
+      expect(cloud.seen()!.get("day/" + day).dto.revenuePaisa).toBe(local.revenuePaisa);
+    } finally { source.close(); hashes.close(); }
   } finally { await f.g.close(); }
 });
