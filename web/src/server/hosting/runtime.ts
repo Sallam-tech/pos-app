@@ -4,6 +4,8 @@ import { assertProtectedWriterAdmission } from "../bootstrap/writer-admission";
 import { assertPatchedLocalRuntime } from "./runtime-policy";
 import {rebindProtectedBackupAdmission,startTestBackupWorker,type TestBackupConfiguration,type TestBackupWorker} from "../backup/worker";
 import {createBackupDispatcher,isBackupApiPath} from "./backup-http";
+import {createCloudDispatcher,isCloudApiPath} from "./cloud-http";
+import {startCloudSync,type CloudSync} from "../cloud/worker";
 import {createSettingsDispatcher,isSettingsApiPath} from "./settings-http";
 import {createCashDispatcher,isCashApiPath} from "./cash-http";
 import {createInvoicesDispatcher,isInvoicesApiPath} from "./invoices-http";
@@ -57,6 +59,7 @@ export interface LocalRuntimeConfiguration {
   readonly testCash?:true;
   readonly testSettings?:true;
   readonly testBackups?:TestBackupConfiguration;
+  readonly testCloudSync?:Readonly<{directory:string}>;
   readonly testSales?:Readonly<{shopName:string}>;
 }
 export interface LocalRuntime {
@@ -99,6 +102,7 @@ export async function startLocalRuntime(input: LocalRuntimeConfiguration): Promi
   let ownership: Awaited<ReturnType<typeof acquireRuntimeOwnership>> | undefined;
   let gateway: AuthorizationGateway | undefined;
   let backupWorker:TestBackupWorker|undefined;
+  let cloudSync:CloudSync|undefined;
   let app: ReturnType<typeof next> | undefined;
   let host: ReturnType<typeof createLocalHttpsHost> | undefined;
   let ownedErrorListeners: NodeJS.UncaughtExceptionListener[] = [];
@@ -134,6 +138,7 @@ export async function startLocalRuntime(input: LocalRuntimeConfiguration): Promi
     if(input.testCash!==undefined&&(input.testCash!==true||!testAuthentication||!input.testReports))return reject();
     if(input.testSettings!==undefined&&(input.testSettings!==true||!testAuthentication||!input.testCash))return reject();
     if(input.testBackups!==undefined&&(!testAuthentication||!input.testSettings))return reject();
+    if(input.testCloudSync!==undefined&&(!testAuthentication||!input.testSettings||typeof input.testCloudSync.directory!=="string"||Object.keys(input.testCloudSync).join(",")!=="directory"))return reject();
     if(input.testDesktopOperationKeys!==undefined&&(input.testDesktopOperationKeys!==true||!testAuthentication||!input.testSettings||!input.protectedIdentity))return reject();
     const schema=input.testSettings?41:input.testCash?40:input.testInvoiceCorrections?39:input.testExpenses?38:input.testReturns?37:salesShop?36:35;
     const conf = applicationConfig(input.applicationDirectory);
@@ -147,7 +152,7 @@ export async function startLocalRuntime(input: LocalRuntimeConfiguration): Promi
       await authentication(request, response, context);
     } : undefined, testAuthentication ? async (request, response, context) => {
       liveGuard.assertHeld();
-      if(backups&&request.url&&isBackupApiPath(request.url))await backups(request,response,context);else if(settings&&request.url&&isSettingsApiPath(request.url))await settings(request,response,context);else if(cash&&request.url&&isCashApiPath(request.url))await cash(request,response,context);else if(reports&&request.url&&isReportsApiPath(request.url))await reports(request,response,context);else if(invoices&&request.url&&isInvoicesApiPath(request.url))await invoices(request,response,context);else if(expenses&&request.url&&isExpensesApiPath(request.url))await expenses(request,response,context);else if(returns&&request.url&&isReturnsApiPath(request.url))await returns(request,response,context);else if(sales&&request.url&&isSalesApiPath(request.url))await sales(request,response,context);else await inventory(request, response, context);
+      if(cloud&&request.url&&isCloudApiPath(request.url))await cloud(request,response,context);else if(backups&&request.url&&isBackupApiPath(request.url))await backups(request,response,context);else if(settings&&request.url&&isSettingsApiPath(request.url))await settings(request,response,context);else if(cash&&request.url&&isCashApiPath(request.url))await cash(request,response,context);else if(reports&&request.url&&isReportsApiPath(request.url))await reports(request,response,context);else if(invoices&&request.url&&isInvoicesApiPath(request.url))await invoices(request,response,context);else if(expenses&&request.url&&isExpensesApiPath(request.url))await expenses(request,response,context);else if(returns&&request.url&&isReturnsApiPath(request.url))await returns(request,response,context);else if(sales&&request.url&&isSalesApiPath(request.url))await sales(request,response,context);else await inventory(request, response, context);
     } : undefined, testAuthentication ? async (request, response, context) => {
       liveGuard.assertHeld();
       await pages(request, response, context);
@@ -177,6 +182,8 @@ export async function startLocalRuntime(input: LocalRuntimeConfiguration): Promi
     const operationKeys=input.testDesktopOperationKeys?await openDesktopOperationKeys(input.protectedIdentity!.root,input.protectedIdentity!.selected??input.protectedIdentity!.root,()=>liveGuard.assertHeld()):undefined;
     const backupConfiguration=input.testBackups&&config.protectedAdmission?rebindProtectedBackupAdmission(input.testBackups,config.protectedAdmission,config.protectedHistory):input.testBackups;
     if(backupConfiguration)backupWorker=await startTestBackupWorker(backupConfiguration,liveGuard,config.database);
+    if(input.testCloudSync)cloudSync=await startCloudSync({directory:input.testCloudSync.directory,database:config.database,ownership:liveGuard});
+    const cloud=cloudSync?createCloudDispatcher(gateway,cloudSync):undefined;
     const backups=input.testSettings?createBackupDispatcher(gateway,config.database,backupWorker,backupConfiguration):undefined;
     const authentication = createAuthenticationDispatcher(gateway);
     const settings=input.testSettings?createSettingsDispatcher(gateway,salesShop!):undefined;
@@ -206,7 +213,7 @@ export async function startLocalRuntime(input: LocalRuntimeConfiguration): Promi
           // close() stops transport admission immediately, drains admitted HTTP,
           // then the gateway rejects/drains its own work, clears RAM and closes SQLite.
           drainStage("TRANSPORT");await liveHost.close();
-          drainStage("BACKUPS");await backupWorker?.stop();
+          drainStage("BACKUPS");await cloudSync?.stop();await backupWorker?.stop();
           try{operationKeys?.close();}catch{/* Helper shutdown never blocks drain. */}
           drainStage("AUTHORIZATION");await liveGateway.close();
           drainStage("FRAMEWORK");await closeApp();
@@ -236,7 +243,7 @@ export async function startLocalRuntime(input: LocalRuntimeConfiguration): Promi
       if (maintenanceStarted || closePromise || typeof work !== "function") return reject();
       maintenanceStarted = true;
       try {
-        await liveHost.close(); await backupWorker?.stop(); await closeApp(); liveOwnership.assertHeld();
+        await liveHost.close(); await cloudSync?.stop();await backupWorker?.stop(); await closeApp(); liveOwnership.assertHeld();
         const proof = await liveGateway.verifyAdminPassword(password); password = undefined;
         return await withAdminMaintenanceSource(liveGateway, proof, liveOwnership, operation, async(source,lease)=>{await operationKeys?.assertSettled();return work(source,lease);});
       } finally { finishingMaintenance = true; await result.close(); }
@@ -246,7 +253,7 @@ export async function startLocalRuntime(input: LocalRuntimeConfiguration): Promi
     // Partial startup: no ready listener, no returned gateway, no secret-bearing error.
     try {
       await host?.close();
-      await backupWorker?.stop();
+      await cloudSync?.stop();await backupWorker?.stop();
       await gateway?.close();
       if (preparing) { await preparing.catch(() => {}); ownedErrorListeners = process.listeners("uncaughtException").filter(listener => !beforeListeners!.has(listener)); } // Let an in-flight prepare settle first.
       await closeApp();

@@ -2,7 +2,15 @@
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { beforeAll, describe, expect, it } from "vitest";
+import { ready, seed } from "../helpers/admin-products-settings-ready";
+import { productId } from "../helpers/invoices-fixture";
+import { createCloudClient } from "../../src/server/cloud/client";
+import { createPublisher } from "../../src/server/cloud/publisher";
+import { createSyncStateStore } from "../../src/server/cloud/sync-state";
+import { openCloudSource } from "../../src/server/cloud/source";
 
 // Runs the Part 1 cloud migrations' security and stream rules against a dedicated STAGING Supabase project.
 // Skipped unless web/.env.cloud-staging exists (git-ignored). Never point this at the production project.
@@ -26,19 +34,25 @@ const apikey = env.CLOUD_STAGING_PUBLISHABLE_KEY ?? "";
 interface Session { token: string }
 interface Reply { status: number; body: any }
 
-async function call(pathname: string, init: { method?: string; token?: string; body?: unknown } = {}): Promise<Reply> {
-  const response = await fetch(url + pathname, {
+async function call(pathname: string, init: { method?: string; token?: string; body?: unknown; timeoutMs?: number } = {}): Promise<Reply> {
+  let response: Response | undefined;
+  for (let attempt = 0; attempt < 3 && !response; attempt++) {
+    try { response = await send(pathname, init); } catch (error) { if (attempt === 2) throw error; }
+  }
+  const text = await response!.text();
+  let body: unknown = text;
+  try { body = text ? JSON.parse(text) : null; } catch { /* keep text */ }
+  return { status: response!.status, body };
+}
+async function send(pathname: string, init: { method?: string; token?: string; body?: unknown; timeoutMs?: number }): Promise<Response> {
+  return fetch(url + pathname, {
     method: init.method ?? "POST",
     headers: { apikey, "Content-Type": "application/json", Authorization: "Bearer " + (init.token ?? apikey) },
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
-    signal: AbortSignal.timeout(30000),
+    signal: AbortSignal.timeout(init.timeoutMs ?? 30000),
   });
-  const text = await response.text();
-  let body: unknown = text;
-  try { body = text ? JSON.parse(text) : null; } catch { /* keep text */ }
-  return { status: response.status, body };
 }
-const rpc = (name: string, token: string | undefined, args: Record<string, unknown> = {}) => call("/rest/v1/rpc/" + name, { token, body: args });
+const rpc = (name: string, token: string | undefined, args: Record<string, unknown> = {}, timeoutMs?: number) => call("/rest/v1/rpc/" + name, { token, body: args, timeoutMs });
 
 function base32(secret: string): Buffer {
   const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -183,7 +197,7 @@ describe.skipIf(!configured)("cloud schema: security and stream rules (staging p
     const tooMany = Array.from({ length: 501 }, (_, i) => entity("expense", run + "-m" + i, "2026-11-01", "e"));
     expect((await publish(a.device.token, a.generation, 4, tooMany)).status).toBe(400);
     const huge = "x".repeat(1048577);
-    const big = await rpc("pos_publish_batch", a.device.token, { p_generation: a.generation, p_seq: 4, p_hash: sha(huge), p_final: false, p_payload: huge });
+    const big = await rpc("pos_publish_batch", a.device.token, { p_generation: a.generation, p_seq: 4, p_hash: sha(huge), p_final: false, p_payload: huge }, 150000);
     expect(big.status).toBe(400);
     expect((await publish(a.device.token, a.generation, 4, [{ type: "bogus", id: "z", date: null, search: "", dto: {} }])).status).toBeGreaterThanOrEqual(400);
     expect((await rpc("pos_device_status", a.device.token)).body.publishedSeq).toBe(3);
@@ -242,5 +256,46 @@ describe.skipIf(!configured)("cloud schema: security and stream rules (staging p
     expect(revoked.body.revoked).toBe(true);
     expect((await rpc("pos_device_status", b.device.token)).status).toBe(403);
     expect((await publish(b.device.token, restart.body.generation, 1, [])).status).toBe(403);
+  });
+});
+
+// The real shop code (reader, projection, publisher, client) against the real cloud functions.
+describe.skipIf(!configured)("shop publisher against the staging cloud", () => {
+  beforeAll(seed);
+  it("enrolls with a one-time code, publishes a real shop, and the owner reads the same totals", async () => {
+    const owner = await upgradeToMfa(await passwordSession());
+    expect((await rpc("pos_bootstrap_owner", owner.token, { p_shop_name: "Staging Shop" })).status).toBe(200);
+    const code = await rpc("pos_create_device_enrollment", owner.token);
+    expect(code.status).toBe(200);
+    const f = await ready();
+    try {
+      await f.sale(productId); await f.sale(productId, "2"); await f.expense("1000");
+      const saved: string[] = [];
+      const client = createCloudClient({ url, publishableKey: apikey, projectHost: new URL(url).host });
+      const enrolled = await client.enroll(code.body.code as string, "Test shop computer", async token => { saved.push(token); });
+      expect(enrolled.generation).toBeGreaterThan(0);
+      const source = await openCloudSource(f.config.database);
+      try {
+        const publisher = createPublisher({ source, client, store: createSyncStateStore(mkdtempSync(path.join(tmpdir(), "cloud-staging-"))), restartGapMs: 0 });
+        const result = await publisher.run();
+        expect(result).toMatchObject({ outcome: "PUBLISHED" });
+        expect((await publisher.run()).outcome).toBe("IDLE");
+        const status = await rpc("pos_owner_status", owner.token);
+        expect(status.body.complete ?? true).toBe(true);
+        const invoices = await rpc("pos_owner_list", owner.token, { p_type: "invoice", p_limit: 100 });
+        expect(invoices.status).toBe(200);
+        const count = Number((await source.read(r => r.get("SELECT count(*) AS n FROM sales")))!.n);
+        expect(invoices.body.items.length).toBe(count);
+        const shop = await rpc("pos_owner_get", owner.token, { p_type: "shop", p_id: "shop" });
+        expect(shop.status).toBe(200);
+        expect(JSON.stringify(invoices.body)).not.toMatch(/customerName|customerPhone|password/i);
+        // A new sale reaches the owner in one small batch.
+        await f.sale(productId);
+        expect((await publisher.run()).outcome).toBe("PUBLISHED");
+        const after = await rpc("pos_owner_list", owner.token, { p_type: "invoice", p_limit: 100 });
+        expect(after.body.items.length).toBe(count + 1);
+      } finally { source.close(); }
+      expect(saved.length).toBeGreaterThan(0);
+    } finally { await f.g.close(); }
   });
 });

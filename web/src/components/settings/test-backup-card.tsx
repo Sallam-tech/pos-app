@@ -5,6 +5,7 @@ import {Button} from "@/components/ui/button";
 import {Card} from "@/components/ui/card";
 import {Field} from "@/components/ui/field";
 import {Input} from "@/components/ui/input";
+import {CloudSyncSection} from "./cloud-sync-section";
 type Job={id:string;kind:string;state:string;createdAtMs:string;sourceId?:string};
 type Status={configured:boolean;cloud:string;projectHost?:string;cloudReachable?:boolean;jobs?:Job[]};
 type Marker={key:string;kind:"manual"|"export"|"restore";archiveId?:string};
@@ -56,5 +57,6 @@ export function TestBackupCard(){
  {marker&&<div className="mt-3 grid gap-2 text-sm"><p className="break-all">Original {marker.kind} key: {marker.key}</p><Button variant="outline" disabled={busy} onClick={()=>void resolve()}>Check Original Backup</Button>{terminal&&<Button disabled={busy} onClick={()=>void acknowledge()}>OK, I have seen the result</Button>}</div>}
  {message&&<p role="status" className="mt-2 text-sm">{message}</p>}
  <Button className="mt-3" variant="outline" disabled={busy} onClick={()=>void refresh().catch(()=>setMessage("Backup status unavailable."))}>Refresh Backup Status</Button>
+ <CloudSyncSection />
  </Card>;
 }
