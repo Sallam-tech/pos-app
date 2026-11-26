@@ -19,6 +19,22 @@ test("Shop POS 1.0.0 has its own install identity and does not launch or delete 
  assert.doesNotMatch(testInstaller,/42df49bf-db87-4125-8b4c-98232d8761ce/i);
 });
 
+test("updates replace only the program folder and never touch shop data",()=>{
+ const code=installer.slice(installer.indexOf("[Code]"));
+ // An existing install, data folder or shortcut no longer blocks setup (update / reinstall).
+ assert.doesNotMatch(code,/already installed|data folder already exists|shortcut already exists/i);
+ // Every folder setup may delete or rename is one of the two program folders.
+ const paths=[...code.matchAll(/function (ProgramPath|PreviousPath)\(\): String;\s*begin\s*Result := ExpandConstant\('([^']+)'\);/g)].map(m=>[m[1],m[2]]);
+ assert.deepEqual(paths,[["ProgramPath","{localappdata}\\Programs\\SalamTech\\ShopPOS\\1.0.0"],["PreviousPath","{localappdata}\\Programs\\SalamTech\\ShopPOS\\1.0.0-previous"]]);
+ for(const call of code.matchAll(/\b(DelTree|RenameFile|DeleteFile|RemoveDir)\(\s*([A-Za-z]+(?:\(\))?)/g))
+  assert.ok(["ProgramDir","PreviousDir","PreviousPath()"].includes(call[2].trim()),call[0]+" may only target a program folder");
+ assert.match(code,/RenameFile\(ProgramDir, PreviousDir\)/);
+ // A cancelled or failed update puts the previous program back.
+ assert.match(code,/procedure DeinitializeSetup\(\);[\s\S]*MovedPrevious and not Finished[\s\S]*RenameFile\(PreviousDir, ProgramDir\)/);
+ // ShopPOSData appears only in the backup path-length check, never as a target.
+ for(const line of code.split(/\r?\n/).filter(l=>/ShopPOSData/i.test(l)&&!l.trim().startsWith("//")))assert.match(line,/Length\(ExpandConstant\(/);
+});
+
 test("the shop builder stays on the reviewed runtime pins and Shop POS 1.0.0",()=>{
  for(const pin of ["86fc4785327db5f5c7558dc6156c543b433c313e813a222e088086222ab4afa6","a547b53fbee4dd4adca1a88e215270d06f7cb1e7d333ee402fb3dd677392a87a","e0f9f1dc32032650c6629f6dee41eb6d20ba140e4e3c07c25d8a24f9ba781644","5888dbb9a1d2b18f2c3e6c5f6af1b39de658372b402a0577b002777f14c62ace"])assert.ok(build.includes(pin));
  assert.match(build,/This installer identity is reserved for Shop POS 1\.0\.0/);
