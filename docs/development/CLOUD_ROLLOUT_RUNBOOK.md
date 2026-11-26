@@ -20,9 +20,13 @@ Date: 26 November 2026. Status: **installers built and verified; production Supa
 - Do NOT hand out `build/remote-staging-20261126` (staging project, older Electron).
 
 ### How they were built
-- Viewer: `remote\build-remote.ps1 -ElectronDirectory D:\POS-build-tools\electron -NodeExecutable D:\POS-build-tools\node\node.exe -InnoCompiler D:\POS-build-tools\inno\ISCC.exe -CloudConfig <production cloud.json> -OutputDirectory build\remote-<date>`. `cloud.json` holds only `url` and `publishableKey`.
-- Shop: a new Shop POS build that includes cloud sync. **Decision needed:** `desktop/build-shop.ps1` is locked to release `1.0.0` and data folder `ShopPOSData\1.0.0`. Either (a) rebuild as 1.0.0 and install over the existing 1.0.0 (app replaced, shop data kept, to be proved on a copy first), or (b) use the existing reviewed-update path (`build-reviewed-update.ps1`). Do not change release identity or data-folder rules without approval.
-- Record SHA-256 of each installer. Both are unsigned (Windows SmartScreen warns once).
+- Next: `node node_modules/next/dist/bin/next build` in `web` (build `N7iPKUWkV7FCphI9ouTyj`).
+- Shop: `desktopuild-shop.ps1 -VerifiedNextApp web -ElectronDirectory D:\POS-build-tools\electron-45.4.1 -NodeExecutable D:\POS-build-tools
+ode
+ode.exe -NodeLicense D:\POS-build-tools
+ode\LICENSE.txt -InnoCompiler D:\POS-build-tools\inno-7.1.1\ISCC.exe -OutputDirectory build\shop-<name>undle`. It refuses to run while Shop POS 1.0.0 or its data folder exists on the build laptop.
+- Viewer: `remoteuild-remote.ps1` with the same pinned Electron 45.4.1, Node and Inno, and `-CloudConfig` = a JSON file with only `url` and `publishableKey`.
+- Both are unsigned (Windows SmartScreen warns once: More info, Run anyway).
 
 ## D. Connect (OWNER, at the shop and at home)
 1. Install Shop POS Remote, sign in, scan the authenticator QR, enter the 6-digit code, create the shop name.
