@@ -1,0 +1,7 @@
+{
+  "name": "shop-pos-remote",
+  "version": "1.0.0",
+  "private": true,
+  "main": "electron/main.cjs",
+  "description": "Shop POS Remote: read-only owner viewer"
+}

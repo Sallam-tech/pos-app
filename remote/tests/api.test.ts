@@ -1,0 +1,90 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { expect, test } from "vitest";
+import { ApiError, createApi, type StoredSession } from "../src/api";
+import { freshness, pkr, today } from "../src/format";
+
+const config = { url: "https://abcdefghijklmnopqrst.supabase.co", publishableKey: "sb_publishable_" + "x".repeat(30) };
+const jwt = (aal: string) => "h." + Buffer.from(JSON.stringify({ aal })).toString("base64url") + ".s";
+const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
+function memoryStore() {
+  let saved: StoredSession | null = null; const writes: (StoredSession | null)[] = [];
+  return { writes, load: async () => saved, save: async (v: StoredSession | null) => { saved = v; writes.push(v); } };
+}
+type Handler = (path: string, body: any, headers: Record<string, string>) => Response | Promise<Response>; // eslint-disable-line @typescript-eslint/no-explicit-any
+const fetcher = (handler: Handler) => (async (input: string, init: RequestInit) => handler(new URL(input).pathname + new URL(input).search, init.body ? JSON.parse(init.body as string) : {}, init.headers as Record<string, string>)) as unknown as typeof fetch;
+
+test("money is shown exactly from paisa strings, never through floating point", () => {
+  expect(pkr("0")).toBe("Rs. 0.00");
+  expect(pkr("5")).toBe("Rs. 0.05");
+  expect(pkr("123456789012345678")).toBe("Rs. 1,234,567,890,123,456.78");
+  expect(pkr("-250050")).toBe("-Rs. 2,500.50");
+  expect(pkr(undefined)).toBe("—");
+  expect(pkr("12.5")).toBe("—");
+});
+test("data older than ten minutes is flagged as stale", () => {
+  const now = Date.parse("2026-11-26T12:00:00Z");
+  expect(freshness("2026-11-26T11:55:00Z", now)).toBe("fresh");
+  expect(freshness("2026-11-26T11:40:00Z", now)).toBe("stale");
+  expect(freshness(null, now)).toBe("never");
+  expect(today(new Date("2026-11-26T20:30:00Z"))).toBe("2026-11-27"); // Karachi is UTC+5
+});
+
+test("password, then a six-digit code, gives a two-step session; the refresh token is saved before it is used", async () => {
+  const store = memoryStore(), calls: string[] = [];
+  const api = createApi(config, store, fetcher((path, body, headers) => {
+    calls.push(path);
+    if (path.includes("grant_type=password")) return reply(200, { access_token: jwt("aal1"), refresh_token: "r1", expires_in: 3600 });
+    if (path === "/auth/v1/user") return reply(200, { factors: [{ id: "f1", factor_type: "totp", status: "verified" }] });
+    if (path.endsWith("/challenge")) return reply(200, { id: "c1" });
+    if (path.endsWith("/verify")) { expect(body).toEqual({ challenge_id: "c1", code: "123456" }); return reply(200, { access_token: jwt("aal2"), refresh_token: "r2", expires_in: 3600 }); }
+    if (path.startsWith("/rest/v1/rpc/pos_owner_status")) { expect(headers.Authorization).toContain(jwt("aal2")); return reply(200, { shopName: "Shop" }); }
+    return reply(404, {});
+  }));
+  expect(await api.signIn("owner@example.com", "pw")).toBe("VERIFY_CODE");
+  await expect(api.verifyCode("12ab")).rejects.toMatchObject({ kind: "BAD" });
+  await api.verifyCode("123456");
+  expect((await api.status()).shopName).toBe("Shop");
+  expect(store.writes).toEqual([{ refreshToken: "r2" }]);
+});
+
+test("a session that is only password-strength is not accepted as signed in", async () => {
+  const store = memoryStore(); await store.save({ refreshToken: "old" });
+  const weak = createApi(config, store, fetcher(() => reply(200, { access_token: jwt("aal1"), refresh_token: "new", expires_in: 3600 })));
+  expect(await weak.restore()).toBe(false);
+  const strong = createApi(config, store, fetcher(() => reply(200, { access_token: jwt("aal2"), refresh_token: "newer", expires_in: 3600 })));
+  expect(await strong.restore()).toBe(true);
+});
+
+test("a revoked saved session is forgotten, not retried", async () => {
+  const store = memoryStore(); await store.save({ refreshToken: "dead" });
+  const api = createApi(config, store, fetcher(() => reply(400, { error: "invalid_grant" })));
+  expect(await api.restore()).toBe(false);
+  expect(await store.load()).toBe(null);
+});
+
+test("an outage, a refusal and a rate limit are told apart; paging passes the cursor back unchanged", async () => {
+  const store = memoryStore(); await store.save({ refreshToken: "r" });
+  let mode = "ok"; let seen: any = null; // eslint-disable-line @typescript-eslint/no-explicit-any
+  const api = createApi(config, store, fetcher((path, body) => {
+    if (path.includes("refresh_token")) return reply(200, { access_token: jwt("aal2"), refresh_token: "r", expires_in: 3600 });
+    if (mode === "403") return reply(403, {}); if (mode === "429") return reply(429, {});
+    seen = body; return reply(200, { generation: 3, items: [{ id: "a" }], next: { date: "2026-11-02", id: "a" } });
+  }));
+  await api.restore();
+  const page = await api.list("invoice", { query: "tea", from: "2026-11-01", after: { date: "2026-11-03", id: "z" } });
+  expect(page.next).toEqual({ date: "2026-11-02", id: "a" });
+  expect(seen).toMatchObject({ p_type: "invoice", p_query: "tea", p_from: "2026-11-01", p_after_date: "2026-11-03", p_after_id: "z", p_limit: 50 });
+  mode = "403"; await expect(api.status()).rejects.toMatchObject({ kind: "FORBIDDEN" });
+  mode = "429"; await expect(api.status()).rejects.toMatchObject({ kind: "BUSY" });
+  const offline = createApi(config, store, (async () => { throw new TypeError("fetch failed"); }) as unknown as typeof fetch);
+  await expect(offline.signIn("a@b.c", "x")).rejects.toBeInstanceOf(ApiError);
+  await expect(offline.signIn("a@b.c", "x")).rejects.toMatchObject({ kind: "NETWORK" });
+});
+
+test("the viewer can only call the reviewed owner functions", () => {
+  const source = readFileSync(fileURLToPath(new URL("../src/api.ts", import.meta.url)), "utf8");
+  const names = [...source.matchAll(/rpc<[^>]*>\("([a-z_]+)"/g)].map(m => m[1]).sort();
+  expect(names).toEqual(["pos_bootstrap_owner", "pos_create_device_enrollment", "pos_owner_devices", "pos_owner_get", "pos_owner_list", "pos_owner_status", "pos_revoke_device"]);
+  expect(source).not.toMatch(/pos_publish_batch|service_role|pos_claim_device/);
+});

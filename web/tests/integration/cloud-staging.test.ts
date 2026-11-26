@@ -10,6 +10,7 @@ import { productId } from "../helpers/invoices-fixture";
 import { createCloudClient } from "../../src/server/cloud/client";
 import { createPublisher } from "../../src/server/cloud/publisher";
 import { createSyncStateStore } from "../../src/server/cloud/sync-state";
+import { createApi } from "../../../remote/src/api";
 import { openCloudSource } from "../../src/server/cloud/source";
 
 // Runs the Part 1 cloud migrations' security and stream rules against a dedicated STAGING Supabase project.
@@ -297,5 +298,28 @@ describe.skipIf(!configured)("shop publisher against the staging cloud", () => {
       } finally { source.close(); }
       expect(saved.length).toBeGreaterThan(0);
     } finally { await f.g.close(); }
+  });
+});
+
+// The owner viewer's own client code against the real cloud.
+describe.skipIf(!configured)("owner viewer client against the staging cloud", () => {
+  it("signs in with password and a six-digit code, reads the shop, and can make and revoke connect codes", async () => {
+    let saved: { refreshToken: string } | null = null;
+    const api = createApi({ url, publishableKey: apikey }, { load: async () => saved, save: async v => { saved = v; } });
+    expect(await api.signIn(env.CLOUD_STAGING_OWNER_EMAIL, env.CLOUD_STAGING_OWNER_PASSWORD)).toBe("VERIFY_CODE");
+    await api.verifyCode(totp(readEnv().CLOUD_STAGING_OWNER_TOTP_SECRET));
+    const status = await api.status();
+    expect(status.shopName).toBeTypeOf("string");
+    const shop = await api.get("shop", "shop");
+    if (shop) expect(shop.inventory).toBeDefined();
+    const page = await api.list("invoice", { limit: 5 });
+    expect(Array.isArray(page.items)).toBe(true);
+    expect(JSON.stringify(page)).not.toMatch(/customerName|customerPhone|password/i);
+    const code = await api.createConnectCode();
+    expect(String(code.code)).toMatch(/^[0-9A-F]{5}(-[0-9A-F]{5}){3}$/i);
+    expect(Array.isArray(await api.devices())).toBe(true);
+    // A saved session reopens as a two-step session without asking for the code again.
+    const again = createApi({ url, publishableKey: apikey }, { load: async () => saved, save: async v => { saved = v; } });
+    expect(await again.restore()).toBe(true);
   });
 });

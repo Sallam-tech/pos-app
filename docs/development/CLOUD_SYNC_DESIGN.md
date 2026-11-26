@@ -1,7 +1,7 @@
 # Cloud sync design: remote viewing (Module 1) and cloud backup (Module 2)
 
 Date: 26 November 2026, Asia/Karachi.
-Status: Part 1 (cloud tables and security functions) **verified against the staging project on 26 Nov 2026 (staging suite passes)**. Part 2 (shop publisher, enrollment, Admin routes, Backup-card section) is written and tested with a fake cloud and against staging; see PROJECT_MEMORY. Part 3 is not started.
+Status: Part 1 (cloud tables and security functions) **verified against the staging project on 26 Nov 2026 (staging suite passes)**. Part 2 (shop publisher, enrollment, Admin routes, Backup-card section) is written and tested with a fake cloud and against staging; see PROJECT_MEMORY. Part 3 (the Shop POS Remote viewer in `remote/`) is written; see PROJECT_MEMORY.
 
 This implements architecture sections 9 and 11 of [BACKEND_SQLITE_ARCHITECTURE_V1.md](BACKEND_SQLITE_ARCHITECTURE_V1.md) (P10 hybrid and P11 backup). It changes one thing in that design, recorded below. Nothing else in the confirmed decisions moves.
 
