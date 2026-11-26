@@ -8,10 +8,16 @@ declare global {
 const pages = [["overview", "Overview"], ["sales", "Sales"], ["products", "Products and stock"], ["reports", "Reports"], ["expenses", "Expenses"], ["closings", "Daily closings"], ["devices", "Shop computers"]] as const;
 type Page = (typeof pages)[number][0];
 type Phase = "loading" | "signin" | "code" | "enroll" | "setup" | "ready";
-const problem = (e: unknown) => e instanceof ApiError
-  ? (e.kind === "NETWORK" ? "No internet connection." : e.kind === "AUTH" ? "That did not work. Check your details and try again."
-    : e.kind === "BAD" ? "That code was not accepted. Wait for a new code and try again." : "The cloud could not answer. Try again in a moment.")
-  : "Something went wrong.";
+const problem = (e: unknown) => {
+  if (!(e instanceof ApiError)) return "Something went wrong.";
+  const text = e.kind === "NETWORK" ? "No internet connection."
+    : e.step === "SIGN_IN" && e.kind === "AUTH" ? "Wrong email or password."
+    : e.step === "ENROLL" ? "The authenticator set-up could not start. Check that TOTP MFA is turned on in Supabase."
+    : e.kind === "AUTH" ? "That did not work. Check your details and try again."
+    : e.kind === "BAD" ? "That code was not accepted. Wait for a new code and try again." : "The cloud could not answer. Try again in a moment.";
+  const detail = [e.step, e.status ? "HTTP " + e.status : "", e.reason].filter(Boolean).join(", ");
+  return detail ? text + " (" + detail + ")" : text;
+};
 
 export function App() {
   const [api, setApi] = useState<Api>(), [fatal, setFatal] = useState(""), [phase, setPhase] = useState<Phase>("loading");
@@ -54,7 +60,8 @@ function SignIn({ api, phase, setPhase }: { api: Api; phase: "signin" | "code" |
         <label>Password<input type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} required /></label></>}
       {phase === "enroll" && enrollment && <>
         <p>First sign-in: add this account to an authenticator app (scan the picture, or type the secret), then enter the 6-digit code.</p>
-        <img alt="Authenticator QR code" className="qr" src={enrollment.qrSvg.startsWith("data:image/svg+xml") ? enrollment.qrSvg : ""} />
+        {enrollment.qrSvg && <img alt="Authenticator QR code" className="qr" src={enrollment.qrSvg} />}
+        <p className="muted">Or type this key in the authenticator app (time-based):</p>
         <p className="secret">{enrollment.secret}</p></>}
       {phase !== "signin" && <label>6-digit code<input inputMode="numeric" pattern="[0-9]{6}" maxLength={6} autoComplete="one-time-code" value={code} onChange={e => setCode(e.target.value)} required /></label>}
       {error && <Notice tone="error">{error}</Notice>}

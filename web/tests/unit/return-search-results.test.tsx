@@ -15,7 +15,9 @@ it("lists every product on each bill, marks matches in text and shows date and c
  expect(bill.getByText("Match")).toBeInTheDocument();
  expect(bill.getByText(/Code C-a · 400 g · Sold 3 · Can return 3/)).toBeInTheDocument();
  expect(bill.getByText(/Already returned/)).toBeInTheDocument();
- expect(getByRole("button",{name:paid.invoiceNumber})).toHaveTextContent("2026-11-26 · Ayesha Khan · 0300-1234567");
+ expect(getByRole("button",{name:"11111111-1111-4111-8111-111111111111"})).toHaveTextContent("2026-11-26 · Ayesha Khan · 0300-1234567");
+ expect(getByRole("button",{name:"11111111-1111-4111-8111-111111111111"})).toHaveTextContent("11111111...1111");
+ expect(document.body.textContent).not.toContain("TEST");
 });
 
 it("Return this item picks one unit of only that product; Return whole bill picks every remaining quantity",()=>{
@@ -25,7 +27,7 @@ it("Return this item picks one unit of only that product; Return whole bill pick
  fireEvent.click(getByRole("button",{name:/^Return whole bill/}));
  expect(onChoose).toHaveBeenLastCalledWith(paid,{a:"3",b:"1"});
  expect(wholeBillSelection(paid)).toEqual({a:"3",b:"1"});
- fireEvent.click(getByRole("button",{name:paid.invoiceNumber}));
+ fireEvent.click(getByRole("button",{name:"11111111-1111-4111-8111-111111111111"}));
  expect(onChoose).toHaveBeenLastCalledWith(paid,{});
  expect(getByRole("button",{name:/^Return this item — Rice 5kg/})).toBeDisabled();
 });

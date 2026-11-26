@@ -6,6 +6,7 @@ import {Card,CardTitle} from "@/components/ui/card";
 import {Field} from "@/components/ui/field";
 import {returnsFetch,claim,check,changed} from "@/lib/returns/client";
 import {displayMoney} from "@/lib/sales/client";
+import {displayInvoiceNumber} from "@/components/pos/invoice-reference";
 type Pending={id:string;kind:string;requesterRole:string;intent:{quote?:{invoiceNumber:string;totalPaisa:string;lines:{name:string;quantity:string;refundPaisa:string}[]}}};
 type Detail={id:string;totalPaisa:string;lines:{returnLineId:string;name:string;quantity:string;pendingQuantity:string;originalCostPaisa:string;currentCostPaisa:string}[]};
 export function TestReturnsAdmin({blocked,onChanged}:{blocked:boolean;onChanged:()=>void}){
@@ -21,7 +22,7 @@ export function TestReturnsAdmin({blocked,onChanged}:{blocked:boolean;onChanged:
    <Field id="return-authority-password" label="Fresh Admin password"><Input id="return-authority-password" type="password" autoComplete="off" value={password} onChange={e=>setPassword(e.target.value)}/></Field>
    <Button variant="outline" disabled={busy} onClick={()=>{void action(refresh);}}>Refresh list</Button>
    <ul aria-label="Pending return requests" className="divide-y">{requests.map(r=><li className="space-y-2 py-3" key={r.id}><p className="break-all">{r.id} - {r.requesterRole} - {r.kind}</p>
-    {r.intent.quote&&<><strong>{r.intent.quote.invoiceNumber}: {displayMoney(r.intent.quote.totalPaisa)}</strong>{r.intent.quote.lines.map((l,i)=><p key={i}>{l.name} x {l.quantity}: {displayMoney(l.refundPaisa)}</p>)}</>}
+    {r.intent.quote&&<><strong>{displayInvoiceNumber(r.intent.quote.invoiceNumber)}:{displayMoney(r.intent.quote.totalPaisa)}</strong>{r.intent.quote.lines.map((l,i)=><p key={i}>{l.name} x {l.quantity}: {displayMoney(l.refundPaisa)}</p>)}</>}
     {r.requesterRole==="SALESPERSON"&&r.kind==="REFUND"&&<Button disabled={busy} onClick={()=>{void action(async secret=>{await returnsFetch("/api/admin/returns/requests/"+r.id+"/approve",{password:secret,decision:"APPROVE"});setNotice("Exact refund authorized. Salesperson must check the current approval before cash handling.");await refresh();});}}>Approve refund</Button>}
     <Button disabled={busy} variant="outline" onClick={()=>{setKey(r.id);setKind(r.kind);setContext("");setAttest(false);}}>Reconcile this original key</Button>
    </li>)}</ul>

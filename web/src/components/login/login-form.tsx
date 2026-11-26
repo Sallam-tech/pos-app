@@ -126,8 +126,8 @@ export function LoginForm({ testRole,testSales=false }: { testRole?: "ADMIN" | "
     }, 700);
   }
 
-  return <form aria-label={testRole ? "Secure TEST sign in" : "Login UI preview"} noValidate autoComplete="off" onSubmit={signIn}>
-    {!ready && <p className="mt-3 text-sm leading-5 text-muted-foreground">{testRole ? "JavaScript is required for secure TEST sign-in." : "JavaScript is required to try the form preview. Sign-in remains unavailable."}</p>}
+  return <form aria-label={testRole ? "Secure sign in" : "Login UI preview"} noValidate autoComplete="off" onSubmit={signIn}>
+    {!ready && <p className="mt-3 text-sm leading-5 text-muted-foreground">{testRole ? "JavaScript is required for secure sign-in." : "JavaScript is required to try the form preview. Sign-in remains unavailable."}</p>}
     <fieldset disabled={!ready || state === "loading" || (testRole !== undefined && (!fresh || state === "authenticated"))} className="mt-4 grid min-w-0 gap-3">
       <legend className="sr-only">{testRole ? "Sign-in details" : "Preview login details"}</legend>
       {invalidCount > 0 && <div role="alert" className="rounded-md border border-danger bg-muted px-3 py-2 text-sm leading-5 text-danger">
@@ -159,7 +159,7 @@ export function LoginForm({ testRole,testSales=false }: { testRole?: "ADMIN" | "
     {testRole && !fresh && state === "idle" && <p role="status" className="mt-3 text-sm text-muted-foreground">Preparing fresh sign-in...</p>}
     {testRole && state === "unavailable" && !fresh && <Button type="button" className="mt-3" variant="outline" onClick={() => resetSession.current()}>Retry Secure Sign-in</Button>}
     {testRole && state === "authenticated" && <div role="status" className="mt-3 text-sm leading-5">
-      <p>Salesperson signed in for this TEST session. Sales processing is not connected.</p>
+      <p>Salesperson signed in. Sales processing is not connected.</p>
       <Button type="button" variant="outline" className="mt-3" onClick={() => resetSession.current()}>Back to Login</Button>
     </div>}
   </form>;

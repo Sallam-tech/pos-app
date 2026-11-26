@@ -1,6 +1,6 @@
 "use client";
 import {Button} from "@/components/ui/button";
-import {shortInvoiceReference} from "./invoice-reference";
+import {displayInvoiceNumber,shortInvoiceReference} from "./invoice-reference";
 
 export type ReturnSearchLine={saleLineId:string;name:string;code:string;sizeLabel:string|null;quantity:string;remainingQuantity:string;unitPayablePaisa:string;paidPaisa:string|null;matched:boolean};
 export type ReturnSearchInvoice={invoiceId:string;invoiceNumber:string;paymentRecorded:boolean;businessDate:string;customerName:string|null;customerPhone:string|null;lines:ReturnSearchLine[]};
@@ -19,8 +19,8 @@ export function ReturnSearchResults({invoices,onChoose}:{invoices:ReturnSearchIn
   const reference=shortInvoiceReference(invoice.invoiceNumber),anyLeft=invoice.lines.some(returnable);
   return <li key={invoice.invoiceId} className="space-y-2 p-3">
    <div className="flex flex-wrap items-start justify-between gap-2">
-    <Button variant="ghost" aria-label={invoice.invoiceNumber} className="h-auto flex-col items-start px-2 text-left" onClick={()=>onChoose(invoice,{})}>
-     <span title={invoice.invoiceNumber}>{reference}</span>
+    <Button variant="ghost" aria-label={displayInvoiceNumber(invoice.invoiceNumber)} className="h-auto flex-col items-start px-2 text-left" onClick={()=>onChoose(invoice,{})}>
+     <span title={displayInvoiceNumber(invoice.invoiceNumber)}>{reference}</span>
      <span className="text-sm font-normal">{[invoice.businessDate,invoice.customerName,invoice.customerPhone].filter(Boolean).join(" · ")}</span>
     </Button>
     <Button variant="outline" size="sm" aria-label={"Return whole bill "+reference} disabled={!invoice.paymentRecorded||!anyLeft} onClick={()=>onChoose(invoice,wholeBillSelection(invoice))}>Return whole bill</Button>

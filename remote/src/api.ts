@@ -4,7 +4,14 @@ export interface StoredSession { refreshToken: string }
 export interface SessionStore { load(): Promise<StoredSession | null>; save(value: StoredSession | null): Promise<void> }
 export type ApiErrorKind = "NETWORK" | "AUTH" | "FORBIDDEN" | "BAD" | "BUSY";
 export class ApiError extends Error {
-  constructor(readonly kind: ApiErrorKind, readonly status = 0) { super("Request failed: " + kind); this.name = "ApiError"; }
+  /** reason: Supabase's own short error code (for example "mfa_totp_enroll_not_enabled"), shown to the owner. */
+  constructor(readonly kind: ApiErrorKind, readonly status = 0, readonly reason = "", readonly step = "") { super("Request failed: " + kind); this.name = "ApiError"; }
+}
+/** Only Supabase's machine-readable error code is kept; free text from the server is never shown. */
+function reasonOf(body: unknown): string {
+  const b = body as Record<string, unknown> | null;
+  const code = b?.error_code ?? b?.code ?? b?.error;
+  return typeof code === "string" && /^[a-z0-9_]{1,60}$/i.test(code) ? code : "";
 }
 export type SignInStep = "VERIFY_CODE" | "ENROLL_CODE";
 export interface Enrollment { factorId: string; secret: string; qrSvg: string }
@@ -14,6 +21,18 @@ export const RECORD_TYPES = ["product", "invoice", "day", "month", "expense", "c
 export type RecordType = (typeof RECORD_TYPES)[number];
 export interface ListOptions { from?: string; to?: string; query?: string; after?: { date: string | null; id: string } | null; limit?: number }
 export interface ListResult { generation: number | null; items: Json[]; next: { date: string | null; id: string } | null }
+
+/**
+ * Supabase returns the TOTP QR code as plain SVG text (older versions: a data URL). Turn either into a
+ * data URL an <img> can show; anything else gives "" so only the typed secret is offered.
+ */
+export function qrImageSource(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const text = raw.trim();
+  const svg = /^data:(?:image|img)\/svg\+xml[^,]*,/i.test(text) ? text.slice(text.indexOf(",") + 1) : text;
+  if (!/^(?:<\?xml[^>]*\?>\s*)?<svg[\s>]/i.test(svg)) return "";
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+}
 
 function claim(token: string, name: string): unknown {
   try { return JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")))[name]; } catch { return undefined; }
@@ -66,14 +85,14 @@ export function createApi(config: Config, store: SessionStore, fetcher: typeof f
       const r = await send("/rest/v1/rpc/" + name, { token: await bearer(), body: args });
       if (r.status === 200) return r.body as T;
       if (r.status === 401 && attempt === 0) { access = undefined; continue; }
-      throw new ApiError(kindOf(r.status), r.status);
+      throw new ApiError(kindOf(r.status), r.status, reasonOf(r.body), name.replace(/^pos_/, "").toUpperCase());
     }
   }
   async function challengeAndVerify(factorId: string, code: string) {
     const c = await send("/auth/v1/factors/" + factorId + "/challenge", { token: access!.token, body: {} });
-    if (c.status !== 200 || typeof c.body?.id !== "string") throw new ApiError(kindOf(c.status), c.status);
+    if (c.status !== 200 || typeof c.body?.id !== "string") throw new ApiError(kindOf(c.status), c.status, reasonOf(c.body), "CHALLENGE");
     const v = await send("/auth/v1/factors/" + factorId + "/verify", { token: access!.token, body: { challenge_id: c.body.id, code } });
-    if (v.status !== 200) throw new ApiError(v.status === 422 || v.status === 400 ? "BAD" : kindOf(v.status), v.status);
+    if (v.status !== 200) throw new ApiError(v.status === 422 || v.status === 400 ? "BAD" : kindOf(v.status), v.status, reasonOf(v.body), "VERIFY");
     await adopt(v.body);
   }
 
@@ -89,7 +108,7 @@ export function createApi(config: Config, store: SessionStore, fetcher: typeof f
     /** Step 1: email and password. The next step is always a six-digit code. */
     async signIn(email: string, password: string): Promise<SignInStep> {
       const r = await send("/auth/v1/token?grant_type=password", { body: { email, password } });
-      if (r.status !== 200) throw new ApiError(r.status === 400 ? "AUTH" : kindOf(r.status), r.status);
+      if (r.status !== 200) throw new ApiError(r.status === 400 ? "AUTH" : kindOf(r.status), r.status, reasonOf(r.body), "SIGN_IN");
       access = { token: r.body!.access_token, expiresAtMs: Date.now() + Number(r.body!.expires_in) * 1000 };
       refreshToken = r.body!.refresh_token;
       const user = await send("/auth/v1/user", { method: "GET", token: access.token });
@@ -99,10 +118,19 @@ export function createApi(config: Config, store: SessionStore, fetcher: typeof f
     },
     /** First use only: creates the authenticator-app secret to scan or type in. */
     async startEnrollment(): Promise<Enrollment> {
-      const r = await send("/auth/v1/factors", { token: access!.token, body: { factor_type: "totp", friendly_name: "Shop POS Remote" } });
-      if (r.status !== 200 && r.status !== 201) throw new ApiError(kindOf(r.status), r.status);
+      // An earlier attempt that was never confirmed leaves an unverified factor behind; remove it so the
+      // owner is not stuck (Supabase refuses a repeated name and limits unverified factors).
+      const user = await send("/auth/v1/user", { method: "GET", token: access!.token });
+      for (const f of (user.body?.factors ?? []) as Json[]) {
+        if (f.factor_type === "totp" && f.status !== "verified" && typeof f.id === "string") {
+          await send("/auth/v1/factors/" + encodeURIComponent(f.id), { method: "DELETE", token: access!.token });
+        }
+      }
+      const name = "Shop POS Remote " + new Date().toISOString().slice(0, 19).replace("T", " ");
+      const r = await send("/auth/v1/factors", { token: access!.token, body: { factor_type: "totp", friendly_name: name } });
+      if (r.status !== 200 && r.status !== 201) throw new ApiError(kindOf(r.status), r.status, reasonOf(r.body), "ENROLL");
       pendingFactor = r.body!.id;
-      return { factorId: r.body!.id, secret: r.body!.totp.secret, qrSvg: r.body!.totp.qr_code };
+      return { factorId: r.body!.id, secret: r.body!.totp.secret, qrSvg: qrImageSource(r.body!.totp.qr_code) };
     },
     async verifyCode(code: string): Promise<void> {
       if (!pendingFactor || !/^[0-9]{6}$/.test(code)) throw new ApiError("BAD");

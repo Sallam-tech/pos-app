@@ -8,15 +8,16 @@ Date: 26 November 2026. Status: **installers built and verified; production Supa
 
 ## B. Production project set-up (OWNER, Supabase dashboard of the production project)
 1. Reset the database password that was pasted into an earlier chat. The apps never use it.
-2. Authentication: email sign-ups **off**, anonymous sign-ins **on**, TOTP MFA **on**.
+2. Authentication: anonymous sign-ins **on**, TOTP MFA **on**. Keep "Allow new users to sign up" **on**: Supabase also applies that switch to anonymous sign-ins, so turning it off stops every shop computer from connecting (staging works with it on). Protection comes from step 3a: only the first owner can claim the shop, and every function checks owner + MFA or a code-bound shop computer.
 3. Create the one owner user (email and a strong password) in Authentication, Users.
+3a. Right after step 4, sign in to Shop POS Remote as that owner and create the shop name. The first owner to do this claims the project's one shop.
 4. SQL editor: run `supabase/migrations/20261126000001_pos_cloud_tables.sql`, then `20261126000002_pos_cloud_functions.sql` (or `supabase db push`). Confirm both finish without errors.
 5. Optional hardening, needs approval: `REVOKE EXECUTE ON FUNCTION public.rls_auto_enable() FROM anon, authenticated, public;` after confirming nothing of yours uses it.
 6. Give Claude only: the project URL and the **publishable** key (never the service-role key or database password).
 
 ## C. Installers (built 26 Nov 2026, unsigned, point at production `wdmwoustjglgkjpmoslb`)
 - Shop: `build/shop-1.0.0-cloud-20261126b/installers-cde59665-2ce6-4587-b14d-a1ec958f9f90/ShopPOS-1.0.0-win-x64-setup.exe`, SHA-256 `181462f34348f81e6eadb05f3eb1c38fb923f9721a768ddf86140fd7bef02659`. Release 1.0.0, same AppId and data folder as before (owner decision: rebuild as 1.0.0). Packaged smoke test PASS 8/8, including "cloud sync status is Admin-only and starts disconnected".
-- Owner viewer: `build/remote-1.0.0-20261126/installers/ShopPOSRemote-1.0.0-win-x64-setup.exe`, SHA-256 `18bbe29d38c0924ea106305b455d6b17734cbd10bd0152b09fdf07313558682e`, Electron 45.4.1.
+- Owner viewer: `build/remote-1.0.0-20261127b/installers/ShopPOSRemote-1.0.0-win-x64-setup.exe`, SHA-256 `87c4d9f76dc57188b83c3a2050ec6bb7f4b13e434586a64d81157609f34e0643`, Electron 45.4.1, same production config. Error messages now name the failed step, HTTP status and Supabase error code. Replaces the 26 Nov build (`18bbe29d...`), which showed no QR picture and could not restart an unfinished first sign-in.
 - Do NOT hand out `build/remote-staging-20261126` (staging project, older Electron).
 
 ### How they were built

@@ -62,7 +62,7 @@ test("actual Chromium -> Admin API -> encrypted backup/export -> isolated restor
    await expect.poll(async()=>{await check.click();const s=JSON.parse((await wire(config,endpoint+"status","ADMIN",admin)).body);return s.jobs.find((j:{kind:string})=>j.kind==="EXPORT")?.state;},{timeout:120000}).toBe("EXPORTED");
    await check.click();await page.getByRole("button",{name:"Acknowledge Backup Outcome",exact:true}).click();
    expect(readdirSync(exportDirectory).some(n=>n.endsWith(".age"))).toBe(true);
-   await page.getByRole("checkbox",{name:/Create a separate TEST restore/}).check();
+   await page.getByRole("checkbox",{name:/Restore into a separate copy/}).check();
    await page.locator("#backup-admin-password").fill(passwords.ADMIN);
    await page.getByRole("button",{name:"Restore Backup",exact:true}).click();
    await page.getByText("ISOLATED_RESTORE_VERIFIED_LOGIN_PENDING",{exact:true}).waitFor({timeout:120000});

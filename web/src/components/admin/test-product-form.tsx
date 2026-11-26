@@ -70,6 +70,6 @@ export function TestProductForm() {
    <p className="mt-3 text-xs text-muted-foreground">Saved on this computer.</p>
    {(validation || mutation.error) && <p role="alert" className="mt-3 text-sm text-danger">{validation || mutation.error}</p>}
   </form>
-  {saved && <p role="status" className="mt-5 rounded-md border border-primary bg-accent p-4 text-sm">Saved <strong>{saved.product.name}</strong> to the TEST database. <Link href="/admin/products" prefetch={false} className="underline">View Products</Link></p>}
+  {saved && <p role="status" className="mt-5 rounded-md border border-primary bg-accent p-4 text-sm">Saved <strong>{saved.product.name}</strong>.<Link href="/admin/products" prefetch={false} className="underline">View Products</Link></p>}
  </Card>;
 }

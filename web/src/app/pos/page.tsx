@@ -15,7 +15,7 @@ export default async function PosPage() {
     <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
       <div>
         <h1 className="page-title">Make a Sale</h1>
-        <p className="mt-1 text-sm text-muted-foreground">Add items, review and save an isolated TEST invoice.</p>
+        <p className="mt-1 text-sm text-muted-foreground">Add items, review and save the invoice.</p>
       </div>
       <Badge className="mt-1">Shop</Badge>
     </div>

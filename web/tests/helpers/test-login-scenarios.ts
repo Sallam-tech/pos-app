@@ -29,7 +29,7 @@ async function status(page: Page) { return page.evaluate(async () => { const res
 async function signed(page: Page, f: Fixture, role: Role = "ADMIN") {
  await open(page,f,role); await submit(page,passwords[role]);
  if (role === "ADMIN") await poll(() => new URL(page.url()).pathname).toBe("/admin/products");
- else await poll(() => page.getByText("Salesperson signed in for this TEST session.", { exact: false }).isVisible()).toBe(true);
+ else await poll(() => page.getByText("Salesperson signed in.", { exact: false }).isVisible()).toBe(true);
  expect((await status(page)).body).toEqual({ authenticated: true });
 }
 export function registerLoginScenario(selected: number) {

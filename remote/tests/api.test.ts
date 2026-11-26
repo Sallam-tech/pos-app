@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
-import { ApiError, createApi, type StoredSession } from "../src/api";
+import { ApiError, createApi, qrImageSource, type StoredSession } from "../src/api";
 import { freshness, pkr, storage, today } from "../src/format";
 
 const config = { url: "https://abcdefghijklmnopqrst.supabase.co", publishableKey: "sb_publishable_" + "x".repeat(30) };
@@ -46,6 +46,57 @@ test("password, then a six-digit code, gives a two-step session; the refresh tok
   await api.verifyCode("123456");
   expect((await api.status()).shopName).toBe("Shop");
   expect(store.writes).toEqual([{ refreshToken: "r2" }]);
+});
+
+test("a second first-sign-in after an unfinished one clears the leftover factor and shows the QR picture", async () => {
+  // Mirrors Supabase: a repeated friendly name is refused with 422, and qr_code is plain SVG text.
+  const svg = '<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><rect x="0" y="0" width="5" height="5" style="fill:#000000"/></svg>';
+  const factors = new Map<string, { id: string; friendly_name: string; factor_type: string; status: string }>();
+  let next = 0; const deleted: string[] = [];
+  const api = createApi(config, memoryStore(), fetcher((path, body) => {
+    if (path.includes("grant_type=password")) return reply(200, { access_token: jwt("aal1"), refresh_token: "r1", expires_in: 3600 });
+    if (path === "/auth/v1/user") return reply(200, { factors: [...factors.values()] });
+    if (path === "/auth/v1/factors") {
+      if ([...factors.values()].some(f => f.friendly_name === body.friendly_name)) return reply(422, { error_code: "mfa_factor_name_conflict" });
+      const id = "f" + ++next; factors.set(id, { id, friendly_name: body.friendly_name, factor_type: "totp", status: "unverified" });
+      return reply(200, { id, totp: { secret: "SECRET" + next, qr_code: svg } });
+    }
+    const del = path.match(/^\/auth\/v1\/factors\/([^/]+)$/);
+    if (del) { factors.delete(del[1]); deleted.push(del[1]); return reply(200, {}); }
+    return reply(404, {});
+  }));
+  factors.set("old", { id: "old", friendly_name: "Shop POS Remote", factor_type: "totp", status: "unverified" }); // the earlier attempt
+  expect(await api.signIn("owner@example.com", "pw")).toBe("ENROLL_CODE");
+  const enrollment = await api.startEnrollment();
+  expect(deleted).toEqual(["old"]);
+  expect(enrollment.secret).toBe("SECRET1");
+  expect(enrollment.qrSvg.startsWith("data:image/svg+xml;charset=utf-8,")).toBe(true);
+  expect(decodeURIComponent(enrollment.qrSvg.slice(enrollment.qrSvg.indexOf(",") + 1))).toBe(svg);
+  expect(enrollment.qrSvg).not.toContain("#");                  // a raw '#' would cut the picture short
+  expect((await api.startEnrollment()).secret).toBe("SECRET2"); // trying again in the same window also works
+  expect([...factors.keys()]).toEqual(["f2"]);
+});
+
+test("a refused step carries Supabase's own error code, but never its free text", async () => {
+  const api = createApi(config, memoryStore(), fetcher(path => {
+    if (path.includes("grant_type=password")) return reply(200, { access_token: jwt("aal1"), refresh_token: "r1", expires_in: 3600 });
+    if (path === "/auth/v1/user") return reply(200, { factors: [] });
+    if (path === "/auth/v1/factors") return reply(422, { error_code: "mfa_totp_enroll_not_enabled", msg: "<b>free text</b>" });
+    return reply(404, {});
+  }));
+  expect(await api.signIn("owner@example.com", "pw")).toBe("ENROLL_CODE");
+  await expect(api.startEnrollment()).rejects.toMatchObject({ step: "ENROLL", status: 422, reason: "mfa_totp_enroll_not_enabled" });
+  const wrong = createApi(config, memoryStore(), fetcher(() => reply(400, { error_code: "invalid_credentials" })));
+  await expect(wrong.signIn("a@b.c", "x")).rejects.toMatchObject({ kind: "AUTH", step: "SIGN_IN", reason: "invalid_credentials" });
+  const odd = createApi(config, memoryStore(), fetcher(() => reply(400, { error_code: "has spaces <x>" })));
+  await expect(odd.signIn("a@b.c", "x")).rejects.toMatchObject({ reason: "" });
+});
+
+test("QR codes in an older data-URL form are accepted; anything that is not an SVG is not shown", () => {
+  expect(qrImageSource("data:img/svg+xml;utf-8,<svg xmlns='x'></svg>")).toBe("data:image/svg+xml;charset=utf-8," + encodeURIComponent("<svg xmlns='x'></svg>"));
+  expect(qrImageSource("<svg><script>x</script></svg>").startsWith("data:image/svg+xml")).toBe(true); // shown only via <img>, where scripts never run
+  expect(qrImageSource("https://example.com/qr.png")).toBe("");
+  expect(qrImageSource(undefined)).toBe("");
 });
 
 test("a session that is only password-strength is not accepted as signed in", async () => {
