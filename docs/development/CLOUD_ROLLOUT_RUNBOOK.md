@@ -21,11 +21,8 @@ Date: 26 November 2026. Status: **installers built and verified; production Supa
 
 ### How they were built
 - Next: `node node_modules/next/dist/bin/next build` in `web` (build `N7iPKUWkV7FCphI9ouTyj`).
-- Shop: `desktopuild-shop.ps1 -VerifiedNextApp web -ElectronDirectory D:\POS-build-tools\electron-45.4.1 -NodeExecutable D:\POS-build-tools
-ode
-ode.exe -NodeLicense D:\POS-build-tools
-ode\LICENSE.txt -InnoCompiler D:\POS-build-tools\inno-7.1.1\ISCC.exe -OutputDirectory build\shop-<name>undle`. It refuses to run while Shop POS 1.0.0 or its data folder exists on the build laptop.
-- Viewer: `remoteuild-remote.ps1` with the same pinned Electron 45.4.1, Node and Inno, and `-CloudConfig` = a JSON file with only `url` and `publishableKey`.
+- Shop: `desktop\build-shop.ps1 -VerifiedNextApp web -ElectronDirectory D:\POS-build-tools\electron-45.4.1 -NodeExecutable D:\POS-build-tools\node\node.exe -NodeLicense D:\POS-build-tools\node\LICENSE.txt -InnoCompiler D:\POS-build-tools\inno-7.1.1\ISCC.exe -OutputDirectory build\shop-<name>\bundle`. It refuses to run while Shop POS 1.0.0 or its data folder exists on the build laptop.
+- Viewer: `remote\build-remote.ps1` with the same pinned Electron 45.4.1, Node and Inno, and `-CloudConfig` = a JSON file with only `url` and `publishableKey`.
 - Both are unsigned (Windows SmartScreen warns once: More info, Run anyway).
 
 ## D. Connect (OWNER, at the shop and at home)
