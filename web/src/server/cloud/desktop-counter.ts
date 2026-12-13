@@ -1,12 +1,15 @@
 import "server-only";
-import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
+import { hostname } from "node:os";
 import { ApiError, claim, createOwnerTransport, type Config } from "./owner-api";
 
-export type CounterRegistration = { id: string; shopId: string; label: string; secret: string; enrolled: boolean };
+type CounterIdentity = { id: string; label: string; secret: string };
+export type CounterRegistration = CounterIdentity & { shopId: string; enrolled: boolean };
 type SaleLine = { productId: string; quantity: string; unitPricePaisa: string; discountPercent: string };
 type SaleIntent = { lines: SaleLine[]; customerName: string; customerPhone: string };
 type PendingSale = { key: string; sale?: SaleIntent; total?: string; tender?: string };
-export type CounterState = { registration?: CounterRegistration; pending?: PendingSale; offline?: OfflineState; drawer?: DrawerState };
+export type CounterState = { registration?: CounterRegistration; cashierEnrollment?: CounterIdentity; pending?: PendingSale;
+  offline?: OfflineState; drawer?: DrawerState; lastUploadedAtMs?: number };
 export interface CounterStore { load(): CounterState; save(value: CounterState): void }
 type CatalogItem = { id: string; name: string; code: string; unit: string; sizeLabel: string | null; sellingPricePaisa: string };
 type Review = { shopName: string; totalPaisa: string; lines: { name: string; quantity: string; totalPaisa: string }[] };
@@ -40,7 +43,7 @@ type OfflineState = {
 };
 
 export class DesktopCounterRejected extends Error {
-  constructor(readonly code: "PASSWORD" | "COUNTER" | "INPUT" | "CONFLICT" | "REVIEW" | "UNAVAILABLE" | "OFFLINE" | "REFUNDS" | "DRAWER" | "CLOSED") { super(code); }
+  constructor(readonly code: "PASSWORD" | "COUNTER" | "SETUP" | "INPUT" | "CONFLICT" | "REVIEW" | "UNAVAILABLE" | "OFFLINE" | "REFUNDS" | "DRAWER" | "CLOSED") { super(code); }
 }
 const reject = (code: DesktopCounterRejected["code"] = "UNAVAILABLE"): never => { throw new DesktopCounterRejected(code); };
 const id = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -175,6 +178,35 @@ export function createDesktopCounter(config: Config, store: CounterStore, fetche
     if (!stored?.enrolled || !id.test(stored.id) || !/^[a-f0-9]{64}$/.test(stored.secret)) return reject("COUNTER");
     return stored;
   };
+
+  async function enrollCashier(token: string) {
+    const previous = store.load();
+    if (previous.registration?.enrolled) return;
+    if (previous.pending || previous.offline) return reject("REVIEW");
+    let identity = previous.registration ?? previous.cashierEnrollment;
+    if (!identity) {
+      identity = { id: randomUUID(), secret: randomBytes(32).toString("hex"),
+        label: hostname().replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 60) || "Cashier counter" };
+      // Persist the original identity before sending so a timeout can safely retry it.
+      store.save({ ...previous, cashierEnrollment: identity });
+    }
+    if (!id.test(identity.id) || !/^[a-f0-9]{64}$/.test(identity.secret)) return reject("COUNTER");
+    const result = await transport.send("/rest/v1/rpc/pos_shared_enroll_cashier", { token, body: {
+      p_counter: identity.id, p_label: identity.label,
+      p_secret_hash: createHash("sha256").update(Buffer.from(identity.secret, "hex")).digest("hex"),
+    } });
+    if ([401, 403].includes(result.status)) return reject("COUNTER");
+    if (result.status === 409 || result.status === 404 && result.body?.code === "PGRST202") return reject("SETUP");
+    if (result.status === 429 || result.status >= 500) throw new ApiError("BUSY", result.status);
+    const shopId = result.body?.shopId;
+    if (result.status !== 200 || result.body?.id !== identity.id || result.body.label !== identity.label ||
+      typeof shopId !== "string" || !id.test(shopId)) return reject("SETUP");
+    const current = store.load(), saved = current.registration ?? current.cashierEnrollment;
+    if (saved?.id !== identity.id || saved.secret !== identity.secret ||
+      current.registration && current.registration.shopId !== shopId) return reject("REVIEW");
+    store.save({ ...current, cashierEnrollment: undefined, registration: { ...identity, shopId, enrolled: true } });
+  }
+
   async function rpc(name: string, args: Record<string, unknown> = {}) {
     const counter = registration();
     const token = staff?.refreshToken ?? auth?.refreshToken;
@@ -207,7 +239,10 @@ export function createDesktopCounter(config: Config, store: CounterStore, fetche
     return result.body;
   }
 
-  function saveOffline(offline?: OfflineState) { store.save({ ...store.load(), offline }); }
+  function saveOffline(offline?: OfflineState, acknowledgedAt?: number) {
+    const current = store.load();
+    store.save({ ...current, offline, lastUploadedAtMs: acknowledgedAt ?? current.lastUploadedAtMs });
+  }
   function invalidate(code: "PASSWORD" | "COUNTER"): never {
     const rejectedActor = actor ?? (staff && claim(staff.token, "sub"));
     staff = undefined; actor = undefined; auth = undefined;
@@ -266,7 +301,7 @@ export function createDesktopCounter(config: Config, store: CounterStore, fetche
   async function refreshDrawer() {
     if (!actor || disconnected || now() < nextDrawerCheck) return;
     const before = store.load();
-    if (!before.offline || before.offline.queue.length) return;
+    if (before.offline?.queue.length) return;
     const raw = await rpc("drawer_state");
     nextDrawerCheck = now() + 30000;
     if (raw === null) return;
@@ -354,7 +389,7 @@ export function createDesktopCounter(config: Config, store: CounterStore, fetche
     saveOffline({ ...local, refunds: boundRefundCache({ ...local.refunds, invoices: [invoice, ...local.refunds.invoices] }) });
   }
 
-  async function updateOffline(maxUploads: number) {
+  async function updateOffline(maxUploads: number, refreshAllowance = true) {
     if (!actor) return; // Older deployments and test fixtures can only use online checkout.
     try {
       let local = store.load().offline;
@@ -379,9 +414,9 @@ export function createDesktopCounter(config: Config, store: CounterStore, fetche
           if (result.state !== "COMMITTED" || JSON.stringify(result.receipt) !== JSON.stringify(event.receipt)) return reject("REVIEW");
         }
         local = { ...local, auth, queue, grant: { ...local.grant, sequence: event.sequence } };
-        saveOffline(local);
+        saveOffline(local, now());
       }
-      if (!local?.queue.length) {
+      if (!local?.queue.length && refreshAllowance) {
         if (local?.sealPending) {
           const response = record(await rpc("seal_offline_stock", { p_grant: local.grant.id, p_sequence: local.grant.sequence }));
           if (response.sealed !== true) return reject("REVIEW");
@@ -454,16 +489,28 @@ export function createDesktopCounter(config: Config, store: CounterStore, fetche
     return rememberPreview(result, pending);
   }
 
+  function syncStatus(snapshot = store.load()) {
+    const { pending, offline: local } = snapshot;
+    const cashPending = !!(pending || local?.sale && !local.sale.receipt || local?.refund && !local.refund.receipt);
+    return { disconnected, queued: local?.queue.length ?? 0, canSeal: !!local && !local.grant.sealed && !local.sale && !local.refund && !pending,
+      sealPending: !!local?.sealPending, needsReview, cashPending, lastUploadedAtMs: snapshot.lastUploadedAtMs };
+  }
+
   return {
+    async cloudReachable() {
+      try { return (await transport.send("/auth/v1/health", { method: "GET" })).status === 200; }
+      catch { return false; }
+    },
     async signIn(email: unknown, password: unknown) {
       staff = undefined; auth = undefined; actor = undefined; disconnected = false; needsReview = false; wallHigh = 0; nextDrawerCheck = 0;
-      registration();
       if (typeof email !== "string" || email.length > 254 || !/^[^\s@]+@[^\s@]+$/.test(email) ||
         typeof password !== "string" || !password || password.length > 512) return reject("PASSWORD");
       const username = email.toLowerCase();
+      const alreadyEnrolled = !!store.load().registration?.enrolled;
       try {
         const signed = await transport.password(email, password);
         if (claim(signed.token, "is_anonymous") === true) return reject("PASSWORD");
+        if (!alreadyEnrolled) await enrollCashier(signed.token);
         staff = signed;
         await status();
         const sub = claim(signed.token, "sub");
@@ -481,6 +528,7 @@ export function createDesktopCounter(config: Config, store: CounterStore, fetche
       } catch (error) {
         if (error instanceof ApiError && error.kind === "AUTH") return reject("PASSWORD");
         if (!isNetwork(error)) { staff = undefined; auth = undefined; actor = undefined; throw error; }
+        if (!alreadyEnrolled) { staff = undefined; return reject("SETUP"); }
         const local = store.load().offline;
         if (!local?.auth || local.auth.email !== username ||
           !timingSafeEqual(scryptSync(password, local.auth.salt, 32), Buffer.from(local.auth.hash, "hex"))) return reject("PASSWORD");
@@ -654,14 +702,20 @@ export function createDesktopCounter(config: Config, store: CounterStore, fetche
     },
     recordExpense(input: unknown) { return recordDrawer("expense", input); },
     closeDrawer(input: unknown) { return recordDrawer("close", input); },
-    async sync() {
+    syncStatus,
+    async sync(automatic = false) {
       if (!actor && !staff) return reject("PASSWORD");
-      if (actor) await updateOffline(3);
-      await refreshRefundsWhenOnline();
-      await refreshDrawer().catch(error => { if (error instanceof DesktopCounterRejected && ["COUNTER", "PASSWORD"].includes(error.code)) throw error; });
-      const local = store.load().offline;
-      return { disconnected, queued: local?.queue.length ?? 0, canSeal: !!local && !local.grant.sealed && !local.sale && !local.refund && !store.load().pending,
-        sealPending: !!local?.sealPending, needsReview };
+      const before = syncStatus();
+      // Leave the active cash handover and original checkout recovery on their own path.
+      if (!before.cashPending && (!automatic || !needsReview)) {
+        const refresh = !automatic || !before.queued;
+        if (actor) await updateOffline(automatic ? 1 : 3, refresh);
+        if (refresh) {
+          await refreshRefundsWhenOnline();
+          await refreshDrawer().catch(error => { if (error instanceof DesktopCounterRejected && ["COUNTER", "PASSWORD"].includes(error.code)) throw error; });
+        }
+      }
+      return syncStatus();
     },
     async sealOffline() {
       const local = store.load().offline;

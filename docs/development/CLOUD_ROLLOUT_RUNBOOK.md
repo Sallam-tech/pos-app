@@ -6,9 +6,32 @@ The current build runs as Shop POS on Windows. Supabase provides sign-in, the sh
 
 1. Pull the release commit from `master` and confirm the target Supabase project in the Dashboard. Review the project's backup and restore status before changing its schema.
 2. Check the target's migration history and actual schema. For a CLI-managed project, review `supabase migration list --remote` and `supabase db push --dry-run --remote` before deploying the pending files from `supabase/migrations` in timestamp order. The November migration files are the prerequisites for the December shared-counter migrations. If the November SQL was applied in the Dashboard, verify it before reconciling the CLI migration history. The Dashboard SQL Editor does not update that history. [Supabase migration guide](https://supabase.com/docs/guides/deployment/database-migrations)
-3. Verify the December migrations through `20261213000003_pos_shared_inspection.sql` on disposable staging records. Check owner sign-in, counter registration, outage recovery, drawer history, lost counters and returned-item inspection.
+3. Verify the December migrations through `20261213000006_pos_shared_backup_queue.sql` on disposable staging records. Verify that the Windows Owner screen connects to the existing shop with its email and password. Choose **Cashier sign-in** on a fresh Windows profile and sign in with the assigned cashier account while online. Shop POS registers that device automatically. The Owner can then reserve stock for that counter to support new sales during an outage. Keep the cashier signed in when reconnecting so the app can upload the queued work in the background. Check drawer history, lost counters, returned-item inspection and the encrypted backup drill below. The shared sign-in flows require a client and database with these updates. The November Remote viewer and first-publisher setup use their existing authenticator flow.
 4. Keep shared checkout disabled for the live shop until the encrypted SQLite restore rehearsal and reconciliation are complete and the Owner approves the cutover. The schema migrations create the shared tables and functions. Importing the shop records and enabling the shared shop are separate steps.
 5. Test the same Windows installer on two separate networks. Verify owner sign-in, reconnect replay and an in-place update using disposable local data before using it at the shop.
+
+## Automatic encrypted backups for the shared shop
+
+The GitHub workflow runs independently of the installed Windows app. A drawer closing queues a backup when Supabase receives it. The worker checks at minute 3 and 33 of each hour and queues the nightly backup after 02:15 Pakistan time. It takes one consistent PostgreSQL snapshot for the queued events and records success after upload. An interrupted upload can retry after its lease expires. GitHub may delay scheduled runs. The Owner screen shows the last confirmed snapshot time and the number of requests waiting. [GitHub workflow troubleshooting](https://docs.github.com/en/actions/how-tos/troubleshoot-workflows)
+
+Archives contain the `pos` and `pos_shared` application records and use the Owner's public age recipient for encryption. The private GitHub repository retains the encrypted artifacts for 30 days by default. A counter's offline records enter these archives after that counter syncs. Supabase PITR covers a separate two-minute worst-case recovery target for cloud-confirmed data and requires its own plan and activation. The application archive drill uses temporary identity references. Use the provider's recovery process when recovering Supabase Auth accounts. [Supabase backups and PITR](https://supabase.com/docs/guides/platform/backups)
+
+### Stage the scheduled backup
+
+1. On the private repository, create the `shop-pos-cloud-backups` Actions environment and limit deployments to the default branch. Check Actions usage and artifact retention for the repository.
+2. In the staging database, create a dedicated login with a generated password and grant it membership in `pos_backup_reader`. Save its `verify-full` direct or session-mode database URL as the environment secret `POS_BACKUP_DB_URL`. Use session mode for an IPv4 runner without a direct IPv4 endpoint. Download the database CA certificate from Supabase Database Settings and put its PEM contents in the `POS_BACKUP_CA_PEM` Actions variable. Keep the password in the secret store. [Supabase connection types](https://supabase.com/docs/guides/database/connecting-to-postgres), [Supabase SSL verification](https://supabase.com/docs/guides/platform/ssl-enforcement)
+3. Generate an age recovery identity with `age-keygen` on a trusted recovery machine. Keep protected copies of its private identity outside GitHub and Supabase. Set the public `age1…` recipient in the `POS_BACKUP_RECIPIENT` Actions variable.
+4. Set the repository variable `POS_CLOUD_BACKUPS_ENABLED=true` when the target and configuration are approved. For acceptance, sync a test drawer closing, run the workflow, and check that the Owner screen updates only after a successful artifact upload. Download `backup.age` and record the file SHA-256 from the successful run summary.
+
+### Verify an isolated restore
+
+Use a fresh local PostgreSQL database named `pos_restore_*`, a local database administrator, and the same Shop POS migrations used for the archive. Prepare the local Auth role and `auth.users` table required by those migrations, as in `supabase/tests/shared-checkout.test.mjs`, or use a fresh local Supabase database with a matching schema. Install the locked web dependencies and use `pg_restore` from the same PostgreSQL client major version as the writer. Provide the loopback URL in `POS_BACKUP_RESTORE_DB_URL`, the private identity file path in `POS_BACKUP_IDENTITY_FILE`, and the client binary directory in `POS_BACKUP_PG_BIN` if needed.
+
+```powershell
+node supabase/cloud-archive/run.mjs verify PATH_TO_BACKUP.age SHA256_FROM_RUN_SUMMARY
+```
+
+The verifier checks the archive checksum before restoring and compares every archived table's row count and digest, foreign-key relationships, financial totals and stock totals. Keep the isolated database and any downloaded archive under the recovery operator's control. Record the drill outcome with the archive ID, snapshot time and migration version.
 
 ## November legacy rollout record
 
@@ -58,5 +81,5 @@ Date: 26 November 2026. Status: **installers built and verified; production Supa
 ## G. Not yet built
 - Daily full reconciliation of cloud against the shop database.
 - Remote storage-size and quota warning.
-- Encrypted cloud backup upload (Module 2).
+- Encrypted backups for the legacy Remote publisher.
 - Offline edit queue and live tunnel (separate approval).

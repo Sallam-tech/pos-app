@@ -1,0 +1,77 @@
+name: Shop POS encrypted cloud backup
+
+on:
+  schedule:
+    - cron: '3,33 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shop-pos-cloud-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    if: ${{ vars.POS_CLOUD_BACKUPS_ENABLED == 'true' && github.event.repository.private && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    environment: shop-pos-cloud-backups
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '24'
+      - name: Install locked backup dependencies
+        working-directory: web
+        run: npm ci --include=dev --ignore-scripts --no-audit --no-fund
+      - name: Set the database trust certificate
+        shell: bash
+        run: |
+          test -n "$POS_BACKUP_CA_PEM"
+          printf '%s\n' "$POS_BACKUP_CA_PEM" > "$RUNNER_TEMP/shop-pos-ca.pem"
+          printf 'POS_BACKUP_CA_FILE=%s/shop-pos-ca.pem\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+        env:
+          POS_BACKUP_CA_PEM: ${{ vars.POS_BACKUP_CA_PEM }}
+      - name: Claim due backup
+        id: claim
+        run: node supabase/cloud-archive/run.mjs claim "$RUNNER_TEMP/shop-pos-backup"
+        env:
+          POS_BACKUP_DB_URL: ${{ secrets.POS_BACKUP_DB_URL }}
+      - name: Install the PostgreSQL client
+        if: steps.claim.outputs.ready == 'true'
+        shell: bash
+        run: |
+          curl --fail --silent --show-error https://www.postgresql.org/media/keys/ACCC4CF8.asc -o "$RUNNER_TEMP/pos-pgdg.asc"
+          fingerprint="$(gpg --batch --show-keys --with-colons "$RUNNER_TEMP/pos-pgdg.asc" | awk -F: '$1 == "fpr" { print $10; exit }')"
+          test "$fingerprint" = B97B0AFCAA1A476F044F244A7FCC7D46ACCC4CF8
+          sudo install -m 0644 "$RUNNER_TEMP/pos-pgdg.asc" /usr/share/keyrings/pos-pgdg.asc
+          echo 'deb [signed-by=/usr/share/keyrings/pos-pgdg.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main' | sudo tee /etc/apt/sources.list.d/pos-pgdg.list
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends postgresql-client-18
+      - name: Capture and encrypt due backup
+        if: steps.claim.outputs.ready == 'true'
+        run: node supabase/cloud-archive/run.mjs create "$RUNNER_TEMP/shop-pos-backup"
+        env:
+          POS_BACKUP_DB_URL: ${{ secrets.POS_BACKUP_DB_URL }}
+          POS_BACKUP_RECIPIENT: ${{ vars.POS_BACKUP_RECIPIENT }}
+          POS_BACKUP_PG_BIN: /usr/lib/postgresql/18/bin
+      - name: Store encrypted archive
+        if: steps.claim.outputs.ready == 'true'
+        id: artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.claim.outputs.name }}
+          path: ${{ runner.temp }}/shop-pos-backup/backup.age
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+      - name: Confirm uploaded backup
+        if: steps.claim.outputs.ready == 'true'
+        run: node supabase/cloud-archive/run.mjs complete "$RUNNER_TEMP/shop-pos-backup" "$POS_BACKUP_ARTIFACT_ID"
+        env:
+          POS_BACKUP_DB_URL: ${{ secrets.POS_BACKUP_DB_URL }}
+          POS_BACKUP_ARTIFACT_ID: ${{ steps.artifact.outputs.artifact-id }}

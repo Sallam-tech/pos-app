@@ -6,10 +6,11 @@ import type { CounterStore } from "./desktop-counter";
 export type AdminOverview = { shopName: string; ready: false } | {
   shopName: string; ready: true; businessDate: string; activeProducts: string; invoiceCount: string; salesPaisa: string;
   refundsPaisa?: string; netSalesPaisa?: string;
+  backup?: { lastSnapshotAt: string | null; pending: string };
 };
 
 export class DesktopAdminRejected extends Error {
-  constructor(readonly code: "PASSWORD" | "AUTHENTICATOR" | "CODE" | "OWNER" | "EXPIRED" | "UNAVAILABLE" | "COUNTER" | "ALLOCATION" | "OPERATIONS") { super(code); }
+  constructor(readonly code: "PASSWORD" | "OWNER" | "SETUP" | "EXPIRED" | "UNAVAILABLE" | "COUNTER" | "ALLOCATION" | "OPERATIONS") { super(code); }
 }
 
 const whole = /^(?:0|[1-9][0-9]{0,39})$/;
@@ -19,13 +20,12 @@ const allocationError = () => new DesktopAdminRejected("ALLOCATION");
 
 export function createDesktopAdmin(config: Config, fetcher?: typeof fetch, now = Date.now, counterStore?: CounterStore) {
   const transport = createOwnerTransport(config, fetcher);
-  let challenge: { token: string; factorId: string; expiresAtMs: number } | undefined;
-  let session: { token: string; shopName: string; expiresAtMs: number } | undefined;
+  let session: { token: string; shopId: string; shopName: string; expiresAtMs: number } | undefined;
 
-  function expiry(token: string, providerExpiry: number, maximumMs: number) {
+  function expiry(token: string, providerExpiry: number) {
     const exp = claim(token, "exp");
     if (typeof exp !== "number" || !Number.isSafeInteger(exp) || typeof claim(token, "sub") !== "string" || claim(token, "is_anonymous") === true) throw fail();
-    const result = Math.min(exp * 1000, providerExpiry, now() + maximumMs);
+    const result = Math.min(exp * 1000, providerExpiry, now() + 3600000);
     if (result <= now()) throw new DesktopAdminRejected("EXPIRED");
     return result;
   }
@@ -43,8 +43,16 @@ export function createDesktopAdmin(config: Config, fetcher?: typeof fetch, now =
     if (row.ready !== true || typeof row.businessDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(row.businessDate) ||
       typeof row.activeProducts !== "string" || !whole.test(row.activeProducts) || typeof row.invoiceCount !== "string" || !whole.test(row.invoiceCount) ||
       typeof row.salesPaisa !== "string" || !whole.test(row.salesPaisa)) throw fail();
+    let backupStatus: { lastSnapshotAt: string | null; pending: string } | undefined;
+    if (row.backup !== undefined) {
+      const { pending, lastSnapshotAt } = fields(row.backup);
+      if (typeof pending !== "string" || !whole.test(pending) ||
+        lastSnapshotAt !== null && (typeof lastSnapshotAt !== "string" || !Number.isFinite(Date.parse(lastSnapshotAt)))) throw fail();
+      backupStatus = { lastSnapshotAt, pending };
+    }
     const summary = { shopName: row.shopName, ready: true as const, businessDate: row.businessDate,
-      activeProducts: row.activeProducts, invoiceCount: row.invoiceCount, salesPaisa: row.salesPaisa };
+      activeProducts: row.activeProducts, invoiceCount: row.invoiceCount, salesPaisa: row.salesPaisa,
+      ...(backupStatus ? { backup: backupStatus } : {}) };
     const { refundsPaisa, netSalesPaisa } = row;
     if (refundsPaisa === undefined && netSalesPaisa === undefined) return summary;
     if (typeof refundsPaisa !== "string" || !whole.test(refundsPaisa)
@@ -80,39 +88,23 @@ export function createDesktopAdmin(config: Config, fetcher?: typeof fetch, now =
   }
 
   return {
-    async start(email: unknown, password: unknown) {
-      challenge = undefined; session = undefined;
+    async signIn(email: unknown, password: unknown) {
+      session = undefined;
       if (typeof email !== "string" || email.length > 254 || !/^[^\s@]+@[^\s@]+$/.test(email) ||
         typeof password !== "string" || !password || password.length > 512) throw new DesktopAdminRejected("PASSWORD");
       const signed = await transport.password(email, password).catch((error: unknown) => {
         if (error instanceof ApiError && error.kind === "AUTH") throw new DesktopAdminRejected("PASSWORD");
         throw fail();
       });
-      const factorId = await transport.verifiedTotp(signed.token);
-      if (!factorId || !/^[A-Za-z0-9_-]{1,80}$/.test(factorId)) throw new DesktopAdminRejected("AUTHENTICATOR");
-      challenge = { token: signed.token, factorId, expiresAtMs: expiry(signed.token, signed.expiresAtMs, 300000) };
-    },
-    async verify(code: unknown) {
-      if (!challenge || challenge.expiresAtMs <= now()) throw new DesktopAdminRejected("EXPIRED");
-      if (typeof code !== "string" || !/^\d{6}$/.test(code)) throw new DesktopAdminRejected("CODE");
-      const pending = challenge;
-      const verified = await transport.verifyTotp(pending.token, pending.factorId, code).catch((error: unknown) => {
-        if (error instanceof ApiError && error.kind === "BAD" && error.step === "VERIFY") throw new DesktopAdminRejected("CODE");
-        if (error instanceof ApiError && error.kind === "AUTH") throw new DesktopAdminRejected("EXPIRED");
-        throw fail();
-      });
-      if (claim(verified.token, "aal") !== "aal2" || claim(verified.token, "sub") !== claim(pending.token, "sub")) throw new DesktopAdminRejected("OWNER");
-      let owner = await transport.send("/rest/v1/rpc/pos_shared_setup_shop", { token: verified.token, body: {} });
-      let shopName = owner.body?.name;
-      if (owner.status === 404 && owner.body?.code === "PGRST202") {
-        owner = await transport.send("/rest/v1/rpc/pos_owner_status", { token: verified.token, body: {} });
-        shopName = owner.body?.shopName;
-      }
+      const expiresAtMs = expiry(signed.token, signed.expiresAtMs);
+      const owner = await transport.send("/rest/v1/rpc/pos_shared_owner_connection", { token: signed.token, body: {} });
+      if (owner.status === 404 && owner.body?.code === "PGRST202") throw new DesktopAdminRejected("SETUP");
       if (owner.status === 401 || owner.status === 403) throw new DesktopAdminRejected("OWNER");
-      if (owner.status !== 200 || typeof shopName !== "string" || !shopName || shopName.length > 160) throw fail();
-      const active = { token: verified.token, shopName, expiresAtMs: expiry(verified.token, verified.expiresAtMs, 3600000) };
+      const shopId = owner.body?.id, shopName = owner.body?.name;
+      if (owner.status !== 200 || typeof shopId !== "string" || !uuid.test(shopId)
+        || typeof shopName !== "string" || !shopName || shopName.length > 160) throw fail();
+      const active = { token: signed.token, shopId, shopName, expiresAtMs };
       const overview = await readOverview(active);
-      challenge = undefined;
       session = active;
       return { expiresAtMs: active.expiresAtMs, overview, counterSetupAllowed: !!counterStore };
     },
@@ -127,8 +119,9 @@ export function createDesktopAdmin(config: Config, fetcher?: typeof fetch, now =
       const active = session, label = input.trim();
       const shop = await transport.send("/rest/v1/rpc/pos_shared_setup_shop", { token: active.token, body: {} });
       if (shop.status === 401 || shop.status === 403) throw new DesktopAdminRejected("OWNER");
-      if (shop.status !== 200 || shop.body?.ready !== true || typeof shop.body.id !== "string") throw new DesktopAdminRejected("COUNTER");
+      if (shop.status !== 200 || shop.body?.ready !== true || shop.body.id !== active.shopId) throw new DesktopAdminRejected("COUNTER");
       const stored = counterStore.load(), previous = stored.registration;
+      if (stored.cashierEnrollment) throw new DesktopAdminRejected("COUNTER");
       if (previous && previous.shopId !== shop.body.id) throw new DesktopAdminRejected("COUNTER");
       if (previous?.enrolled) return { counterName: previous.label };
       if (previous && previous.label !== label) throw new DesktopAdminRejected("COUNTER");
@@ -208,6 +201,6 @@ export function createDesktopAdmin(config: Config, fetcher?: typeof fetch, now =
       return operationsRpc("save_inspection", { p_refund: key(id), p_revision: revision(row.revision),
         p_note: matches(row.note, /^[^\x00-\x1f\x7f]{1,160}$/), p_lines: lines });
     },
-    signOut() { challenge = undefined; session = undefined; },
+    signOut() { session = undefined; },
   };
 }

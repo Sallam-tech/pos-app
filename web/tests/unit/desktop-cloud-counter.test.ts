@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { expect, test } from "vitest";
+import { createHash } from "node:crypto";
 import { createDesktopCounter, type CounterState } from "@/server/cloud/desktop-counter";
 
 const config = { url: "https://abcdefghijklmnopqrst.supabase.co", publishableKey: "fixture-key" };
@@ -343,4 +344,62 @@ test("an offline expense and drawer close survive restart and prevent same-day c
   expect(restarted.drawerStatus()).toMatchObject({ closed: true, pending: false });
   f.advance(24 * 3600000);
   expect(restarted.drawerStatus()).toMatchObject({ closed: false });
+});
+
+test("a fresh cashier sign-in retries the original automatically generated Windows counter after a lost reply", async () => {
+  let local: CounterState = {}, firstRequest: Record<string, unknown> | undefined, registrations = 0;
+  const store = { load: () => structuredClone(local), save: (value: CounterState) => { local = structuredClone(value); } };
+  const actor = "400d82c2-2acf-4bbb-986b-d5db449d3a34";
+  const token = "header." + Buffer.from(JSON.stringify({ sub: actor, amr: [{ method: "password" }] })).toString("base64url") + ".signature";
+  const fetcher: typeof fetch = async (input, init) => {
+    const endpoint = new URL(String(input)).pathname, body = JSON.parse(String(init?.body));
+    if (endpoint === "/auth/v1/token") return Response.json({ access_token: token, refresh_token: "cashier-refresh", expires_in: 3600 });
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer " + token);
+    if (endpoint.endsWith("enroll_cashier")) {
+      expect(body.p_counter).toBe(local.cashierEnrollment?.id);
+      expect(body.p_secret).toBeUndefined();
+      expect(body.p_secret_hash).toBe(createHash("sha256").update(Buffer.from(local.cashierEnrollment!.secret, "hex")).digest("hex"));
+      registrations++;
+      if (!firstRequest) { firstRequest = body; throw Error("Reply lost"); }
+      expect(body).toEqual(firstRequest);
+      return Response.json({ id: body.p_counter, shopId: product, label: body.p_label });
+    }
+    expect(body.p_counter).toBe(local.registration?.id);
+    expect(body.p_secret).toBe(local.registration?.secret);
+    if (endpoint.endsWith("offline_inventory")) return Response.json({ grant: null });
+    if (endpoint.endsWith("drawer_state")) return Response.json({ code: "PGRST202" }, { status: 404 });
+    expect(endpoint.endsWith("checkout_status")).toBe(true);
+    return Response.json({ state: "UNKNOWN", requestKey: null });
+  };
+  const login = () => createDesktopCounter(config, store, fetcher).signIn("staff@example.test", "fixture-password");
+  await expect(login()).rejects.toMatchObject({ code: "SETUP" });
+  const pending = local.cashierEnrollment;
+  expect(pending).toBeDefined();
+  expect(local.registration).toBeUndefined();
+  expect(await login()).toEqual({ counterName: pending?.label });
+  expect(local.registration).toEqual({ ...pending, shopId: product, enrolled: true });
+  expect(local.cashierEnrollment).toBeUndefined();
+  expect(await login()).toEqual({ counterName: pending?.label });
+  expect(registrations).toBe(2);
+  expect(JSON.stringify(local)).not.toMatch(/fixture-password|cashier-refresh/);
+});
+
+test("automatic sync waits for the current cash handover and acknowledges queued sales one at a time", async () => {
+  const f = outageFixture(), cashier = f.service();
+  await f.signIn(cashier);
+  f.setOnline(false);
+  const first = await cashier.prepare(lines);
+  await cashier.collect("5300");
+  await cashier.done();
+  const second = await cashier.prepare(lines);
+
+  f.setOnline(true);
+  expect(await cashier.sync(true)).toMatchObject({ queued: 1, cashPending: true });
+  expect(f.uploads).toEqual([]);
+  await cashier.collect("5300");
+  await cashier.done();
+  expect(await cashier.sync(true)).toMatchObject({ queued: 1, cashPending: false, lastUploadedAtMs: expect.any(Number) });
+  expect(f.uploads).toEqual([first.requestKey]);
+  expect(await cashier.sync(true)).toMatchObject({ queued: 0, cashPending: false });
+  expect(f.uploads).toEqual([first.requestKey, second.requestKey]);
 });

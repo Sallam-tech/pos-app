@@ -279,21 +279,22 @@ async function boot(){
  const exitItem={label:"Exit",click:()=>void close()};
  if(shopMode&&!fs.existsSync(path.join(dataRoot,"desktop-test.json"))){
   counterStore=createCloudCounterStore(dataRoot);
-  const registration=counterStore.load().registration;
-  const sharedCounter={label:"Shared counter",click:()=>cloudCounter.open()};
+  const {registration,cashierEnrollment}=counterStore.load();
+  const sharedCounter={label:"Cashier sign-in",click:()=>cloudCounter.open()};
   const useCloudMenu=()=>Menu.setApplicationMenu(Menu.buildFromTemplate([{label:"Shop POS",submenu:[ownerSignIn,sharedCounter,exitItem]}]));
-  if(registration){
+  if(registration||cashierEnrollment){
    useCloudMenu();
-   if(registration.enrolled)cloudCounter.open();else cloudAdmin.open();
+   if(registration?.enrolled||cashierEnrollment)cloudCounter.open();else cloudAdmin.open();
    closeStartupWindow();initializing=false;return;
   }
-  const choice=await dialog.showMessageBox(startupWindow,{type:"question",title:"Shop POS",message:"Open Shop POS",buttons:["Owner sign-in","Set up local counter","Cancel"],defaultId:0,cancelId:2,noLink:true});
+  const choice=await dialog.showMessageBox(startupWindow,{type:"question",title:"Shop POS",message:"Open Shop POS",buttons:["Owner sign-in","Cashier sign-in","Set up local counter","Cancel"],defaultId:0,cancelId:3,noLink:true});
   if(shutdownStarted||quitting)return;
-  if(choice.response===0){
+  if(choice.response===0||choice.response===1){
    useCloudMenu();
-   cloudAdmin.open();closeStartupWindow();initializing=false;return;
+   if(choice.response===0)cloudAdmin.open();else cloudCounter.open();
+   closeStartupWindow();initializing=false;return;
   }
-  if(choice.response!==1){void close();return;}
+  if(choice.response!==2){void close();return;}
   counterStore=undefined;
  }
  Menu.setApplicationMenu(Menu.buildFromTemplate([{label:shopMode||evaluationMode?"Shop POS":"Shop POS TEST",submenu:[{label:"Salesperson",click:()=>roleWindow("SALESPERSON")},{label:"Admin",click:()=>roleWindow("ADMIN")},...(shopMode?[ownerSignIn]:[]),{label:shopMode?"Recover protected archive...":"Recover disposable TEST archive...",click:()=>void chooseRecovery()},{type:"separator"},exitItem]}]));

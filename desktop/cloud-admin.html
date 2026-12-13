@@ -8,11 +8,7 @@
     <p>Use the owner account you already have for this shop.</p>
     <label>Email<input id="email" type="email" maxlength="254" autocomplete="username" required></label>
     <label>Password<input id="password" type="password" maxlength="512" autocomplete="current-password" required></label>
-    <button type="submit">Continue</button>
-  </form>
-  <form id="verify" method="post" hidden>
-    <label>Authenticator code<input id="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required></label>
-    <button type="submit">Sign in</button> <button type="button" id="start-again">Start again</button>
+    <button type="submit">Sign in</button>
   </form>
   <section id="dashboard" hidden>
     <p id="overview-status" role="status"></p>
@@ -23,6 +19,10 @@
       <dt>Invoices today</dt><dd id="invoices"></dd>
       <dt>Active products</dt><dd id="products"></dd>
     </dl>
+    <section id="cloud-backups" hidden>
+      <h2>Cloud backups</h2>
+      <p id="backup-status" role="status"></p>
+    </section>
     <form id="register-counter" method="post" hidden>
       <label>Shared counter name<input id="counter-name" maxlength="60" required></label>
       <button type="submit">Register this counter</button>

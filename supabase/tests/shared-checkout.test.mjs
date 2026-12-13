@@ -1,4 +1,4 @@
-// Run with POS_SHARED_TEST_PG_BIN pointing to PostgreSQL's local bin directory.
+// POS_SHARED_TEST_PG_BIN must point to local PostgreSQL server, pg_dump and pg_restore binaries.
 // This uses a fresh loopback cluster and never connects to a hosted shop.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 
@@ -33,13 +33,14 @@ async function unusedPort() {
   }
 }
 
-test('shared checkout on PostgreSQL', { skip: !bin && 'Set POS_SHARED_TEST_PG_BIN', timeout: 150000 }, async (t) => {
+test('shared checkout on PostgreSQL', { skip: !bin && 'Set POS_SHARED_TEST_PG_BIN', timeout: 210000 }, async (t) => {
+  const exec = (file, args) => run(path.join(bin, file + (process.platform === 'win32' ? '.exe' : '')), args,
+    { timeout: 60000, windowsHide: true });
+  await Promise.all([exec('pg_dump', ['--version']), exec('pg_restore', ['--version'])]);
   const base = await realpath(tmpdir());
   const temp = await mkdtemp(path.join(base, 'shop-pos-shared-test-'));
   const data = path.join(temp, 'cluster');
   const port = await unusedPort();
-  const exec = (file, args) => run(path.join(bin, file + (process.platform === 'win32' ? '.exe' : '')), args,
-    { timeout: 60000, windowsHide: true });
   const ctl = (args) => exec('pg_ctl', ['-D', data, ...args]);
   const { Pool } = require('pg');
   const pool = new Pool({ host: '127.0.0.1', port, database: 'postgres', user: 'postgres', connectionTimeoutMillis: 5000 });
@@ -70,23 +71,28 @@ test('shared checkout on PostgreSQL', { skip: !bin && 'Set POS_SHARED_TEST_PG_BI
 
   await exec('initdb', ['-D', data, '-U', 'postgres', '-A', 'trust', '--no-locale', '-E', 'UTF8']);
   await ctl(['-w', '-l', path.join(temp, 'postgres.log'), '-o', `-h 127.0.0.1 -p ${port}`, 'start']);
-  await sql(`
-    create role anon;
-    create role authenticated;
+  await sql('create role anon; create role authenticated;');
+  const authFixture = `
     create schema auth;
     create table auth.users (id uuid primary key);
     create function auth.jwt() returns jsonb language sql stable as
       $$ select current_setting('request.jwt.claims', true)::jsonb $$;
     create function auth.uid() returns uuid language sql stable as
       $$ select (auth.jwt()->>'sub')::uuid $$;
-  `);
-  for (const file of (await readdir(migrations)).filter((name) => name.endsWith('.sql')).sort()) {
-    await sql(await readFile(path.join(migrations, file), 'utf8'));
+  `;
+  const migrationFiles = (await readdir(migrations)).filter((name) => name.endsWith('.sql')).sort();
+  async function initialiseShop(query) {
+    await query(authFixture);
+    for (const file of migrationFiles) await query(await readFile(path.join(migrations, file), 'utf8'));
   }
+  await initialiseShop(sql);
 
-  const owner = { sub: randomUUID(), aal: 'aal2' };
-  const salesperson = { sub: randomUUID(), aal: 'aal1' };
-  const outsider = { sub: randomUUID(), aal: 'aal2' };
+  const passwordMethod = [{ method: 'password' }];
+  const owner = { sub: randomUUID(), aal: 'aal2', amr: [...passwordMethod, { method: 'totp' }] };
+  const passwordOwner = { ...owner, aal: 'aal1', amr: passwordMethod };
+  const otpOwner = { ...passwordOwner, amr: [{ method: 'otp' }] };
+  const salesperson = { sub: randomUUID(), aal: 'aal1', amr: passwordMethod };
+  const outsider = { sub: randomUUID(), aal: 'aal2', amr: passwordMethod };
   await sql(`insert into auth.users values (${uuid(owner.sub)}), (${uuid(salesperson.sub)}), (${uuid(outsider.sub)})`);
 
   function request(claims, query, after = '') {
@@ -94,13 +100,16 @@ test('shared checkout on PostgreSQL', { skip: !bin && 'Set POS_SHARED_TEST_PG_BI
     return sql(`begin; set local role ${role}; set local request.jwt.claims = ${sqlString(JSON.stringify(claims ?? {}))}; ${query}; ${after} commit;`);
   }
   const rpc = (claims, name, args = []) => request(claims, `select public.${name}(${args.join(', ')})`);
-  const ownerCall = (name, ...args) => rpc(owner, `pos_shared_${name}`, args);
+  const ownerCall = (name, ...args) => rpc(passwordOwner, `pos_shared_${name}`, args);
   const device = () => ({ id: randomUUID(), secret: randomBytes(32).toString('hex') });
   const front = device(), back = device();
   const caller = (counter, name, ...args) => rpc(salesperson, `pos_shared_${name}`,
     [uuid(counter.id), sqlString(counter.secret), ...args]);
   const enroll = (counter, label) => ownerCall('enroll_counter', uuid(counter.id), sqlString(label),
     sqlString(createHash('sha256').update(Buffer.from(counter.secret, 'hex')).digest('hex')));
+  const enrollCashier = (counter, label, claims = salesperson) => rpc(claims, 'pos_shared_enroll_cashier', [
+    uuid(counter.id), sqlString(label), sqlString(createHash('sha256').update(Buffer.from(counter.secret, 'hex')).digest('hex')),
+  ]);
   const line = (productId, overrides = {}) => ({ productId, quantity: '1', unitPricePaisa: '10500', discountPercent: '50', ...overrides });
   const sale = (...lines) => json({ lines, customerName: '', customerPhone: '' });
   const rejectCode = (promise, state) => assert.rejects(promise, { code: state });
@@ -130,27 +139,54 @@ test('shared checkout on PostgreSQL', { skip: !bin && 'Set POS_SHARED_TEST_PG_BI
     await rejectCode(rpc(second, claim, [sqlString(later.code), sqlString('Other computer')]), 'PT409');
   });
 
-  await t.test('the shop only accepts enrollment after the cutover gate and owner MFA', async () => {
+  await t.test('the owner password connects to the right shop and enrollment waits for cutover', async () => {
     assert.equal((await ownerCall('setup_shop')).ready, false);
+    assert.deepEqual(await ownerCall('owner_connection'), { id: shopId, name: 'Fixture Shop', ready: false });
     assert.deepEqual(await ownerCall('admin_overview'), { shopName: 'Fixture Shop', ready: false });
     await rejectCode(rpc(salesperson, 'pos_shared_admin_overview'), 'PT403');
-    await rejectCode(rpc({ ...owner, aal: 'aal1' }, 'pos_shared_admin_overview'), 'PT403');
+    await rejectCode(rpc(otpOwner, 'pos_shared_admin_overview'), 'PT403');
     await rejectCode(rpc(null, 'pos_shared_admin_overview'), '42501');
     await rejectCode(enroll(front, 'Front'), 'PT409');
-    await rejectCode(rpc({ ...owner, aal: 'aal1' }, 'pos_shared_setup_shop'), 'PT403');
+    await rejectCode(rpc({ ...passwordOwner, amr: null }, 'pos_shared_setup_shop'), 'PT403');
+    await rejectCode(rpc(otpOwner, 'pos_shared_owner_connection'), 'PT403');
+    await rejectCode(rpc(salesperson, 'pos_shared_owner_connection'), 'PT403');
+    await rejectCode(rpc(null, 'pos_shared_owner_connection'), '42501');
+    await rejectCode(rpc(passwordOwner, 'pos_owner_status'), 'PT403');
     await rejectCode(rpc({ ...owner, is_anonymous: true }, 'pos_shared_setup_shop'), 'PT403');
     await rejectCode(rpc(outsider, 'pos_shared_setup_shop'), 'PT403');
     await rejectCode(rpc(null, 'pos_shared_setup_shop'), '42501');
     await sql(`insert into pos_shared.shops (shop_id, salesperson_id) values (${uuid(shopId)}, ${uuid(salesperson.sub)})`);
     await rejectCode(enroll(front, 'Front'), 'PT409');
+    await rejectCode(enrollCashier(device(), 'Cashier before cutover'), 'PT409');
     await sql(`update pos_shared.shops set enabled = true where shop_id = ${uuid(shopId)}`);
     assert.equal((await ownerCall('setup_shop')).ready, true);
+    assert.equal((await ownerCall('owner_connection')).ready, true);
     assert.deepEqual(await enroll(front, 'Front'), { id: front.id, label: 'Front' });
     assert.deepEqual(await enroll(front, 'Front'), { id: front.id, label: 'Front' });
     await enroll(back, 'Back');
     await rejectCode(enroll(front, 'Other label'), 'PT409');
     await rejectCode(enroll({ id: randomUUID(), secret: front.secret }, 'Duplicate secret'), 'PT409');
     assert.equal((await ownerCall('counters')).filter((entry) => entry.revokedAt === null).length, 2);
+  });
+
+  await t.test('assigned cashier enrollment is idempotent and cannot claim owner access or revive a revoked counter', async () => {
+    const self = device();
+    const label = 'New Windows counter';
+    await rejectCode(enrollCashier(self, label, outsider), 'PT403');
+    await rejectCode(enrollCashier(self, label, passwordOwner), 'PT403');
+    await rejectCode(enrollCashier(self, label, { ...salesperson, is_anonymous: true }), 'PT403');
+    await rejectCode(enrollCashier(self, label, { ...salesperson, amr: [{ method: 'otp' }] }), 'PT403');
+    const original = { id: self.id, shopId, label };
+    assert.deepEqual(await Promise.all([enrollCashier(self, label), enrollCashier(self, label)]), [original, original]);
+    await rejectCode(enrollCashier(self, 'Different label'), 'PT409');
+    await rejectCode(enrollCashier({ ...self, secret: device().secret }, label), 'PT409');
+    await rejectCode(enrollCashier({ ...device(), secret: self.secret }, 'Second identity'), 'PT409');
+    assert.deepEqual(await caller(self, 'offline_inventory'), { grant: null });
+    assert.equal(await sql(`select count(*) from pos_shared.counters where id = ${uuid(self.id)} and enrolled_by = ${uuid(salesperson.sub)}`), '1');
+    await rejectCode(rpc(salesperson, 'pos_shared_admin_overview'), 'PT403');
+    await ownerCall('revoke_counter', uuid(self.id));
+    await rejectCode(enrollCashier(self, label), 'PT409');
+    await rejectCode(caller(self, 'offline_inventory'), 'PT403');
   });
 
   async function product(code, count) {
@@ -292,7 +328,7 @@ test('shared checkout on PostgreSQL', { skip: !bin && 'Set POS_SHARED_TEST_PG_BI
     await enroll(spare, 'Spare');
     const allocation = json([{ code: 'OUTAGE', quantity: '3' }]);
     await rejectCode(rpc(salesperson, 'pos_shared_issue_offline_stock', [uuid(back.id), allocation]), 'PT403');
-    await rejectCode(rpc({ ...owner, aal: 'aal1' }, 'pos_shared_issue_offline_stock', [uuid(back.id), allocation]), 'PT403');
+    await rejectCode(rpc(otpOwner, 'pos_shared_issue_offline_stock', [uuid(back.id), allocation]), 'PT403');
     const grant = await ownerCall('issue_offline_stock', uuid(back.id), allocation);
     assert.deepEqual(await ownerCall('issue_offline_stock', uuid(back.id), allocation), grant);
     assert.equal(await stock(first), '3:3');
@@ -501,5 +537,74 @@ test('shared checkout on PostgreSQL', { skip: !bin && 'Set POS_SHARED_TEST_PG_BI
     assert.deepEqual(await save(1, '1', '0'), { saved: true });
     assert.equal(await stock(item), '9:2');
     assert.equal(await search(), undefined);
+  });
+
+  await t.test('nightly and drawer backup requests produce one encrypted archive that restores into an isolated shop', async () => {
+    const backup = await import('../cloud-archive/archive.mjs');
+    const age = await import(pathToFileURL(require.resolve('age-encryption')).href);
+    const identity = await age.generateIdentity(), recipient = await age.identityToRecipient(identity);
+    const config = (user, database) => backup.databaseConfig(`postgresql://${user}@127.0.0.1:${port}/${database}?sslmode=disable`);
+    await sql('create role pos_backup_fixture login; grant pos_backup_reader to pos_backup_fixture');
+    await sql('create database pos_restore_evidence');
+    const target = new Pool(config('postgres', 'pos_restore_evidence'));
+    const worker = new Pool(config('pos_backup_fixture', 'postgres'));
+    try {
+      await initialiseShop(query => target.query(query));
+      await rejectCode(worker.query('update pos_shared.products set held_quantity = 0'), '42501');
+      await rejectCode(worker.query('select id from auth.users'), '42501');
+      await rejectCode(rpc(salesperson, 'pos_shared_admin_overview'), 'PT403');
+      const before = (await ownerCall('admin_overview')).backup;
+      assert.deepEqual(before, { lastSnapshotAt: null, pending: '1' });
+
+      const source = config('pos_backup_fixture', 'postgres');
+      const expired = await backup.claimBackup(source);
+      assert.deepEqual(expired.events.map(event => event.reason).sort(), ['drawer closing', 'nightly']);
+      assert.equal(await backup.claimBackup(source), null);
+      await sql(`update pos_backup.requests set lease_until = clock_timestamp() - interval '1 second' where lease_id = ${uuid(expired.id)}`);
+
+      const runner = fileURLToPath(new URL('../cloud-archive/run.mjs', import.meta.url));
+      const output = path.join(temp, 'github-output.txt');
+      const folder = path.join(temp, 'archive-run');
+      const cli = (command, ...args) => run(process.execPath, [runner, command, folder, ...args], { env: { ...process.env,
+        GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: '', POS_BACKUP_PG_BIN: bin, POS_BACKUP_RECIPIENT: recipient,
+        POS_BACKUP_DB_URL: `postgresql://pos_backup_fixture@127.0.0.1:${port}/postgres?sslmode=disable`, POS_BACKUP_CA_FILE: '',
+      }, windowsHide: true });
+      await cli('claim');
+      assert.match(await readFile(output, 'utf8'), /ready=true\nname=shop-pos-[0-9a-f-]+/);
+      const lease = JSON.parse(await readFile(path.join(folder, 'claim.json'), 'utf8'));
+      assert.notEqual(lease.id, expired.id);
+      await cli('create');
+      const archive = path.join(folder, 'backup.age');
+      const receipt = JSON.parse(await readFile(path.join(folder, 'receipt.json'), 'utf8'));
+      assert.match(receipt.sha256, /^[0-9a-f]{64}$/);
+      const encrypted = await readFile(archive);
+      assert.match(encrypted.subarray(0, 24).toString(), /^age-encryption\.org\/v1/);
+      assert.equal(encrypted.includes(Buffer.from('Closing test')), false);
+      assert.equal((await ownerCall('admin_overview')).backup.lastSnapshotAt, null);
+
+      await product('AFTER-SNAPSHOT', 1);
+      const destination = config('postgres', 'pos_restore_evidence');
+      await assert.rejects(backup.verifyRestore(source, { archive, identity, sha256: receipt.sha256, bin }), /isolated|fresh local/);
+      await assert.rejects(backup.verifyRestore(destination, { archive, identity, sha256: '0'.repeat(64), bin }), /checksum/);
+      await assert.rejects(backup.verifyRestore(destination, { archive, identity: await age.generateIdentity(), sha256: receipt.sha256, bin }));
+      const verified = await backup.verifyRestore(destination, { archive, identity, sha256: receipt.sha256, bin });
+      assert.equal(verified.capturedAt, receipt.capturedAt);
+      assert.ok(verified.tablesVerified >= 15);
+      assert.equal((await target.query("select count(*)::text as rows from pos_shared.products where code = 'AFTER-SNAPSHOT'")).rows[0].rows, '0');
+      assert.equal((await target.query("select sum(expense_paisa)::text as amount from pos_shared.drawer_events")).rows[0].amount, '1250');
+      await assert.rejects(backup.verifyRestore(destination, { archive, identity, sha256: receipt.sha256, bin }), /must be empty/);
+
+      const completion = { id: lease.id, ...receipt, artifactId: '12345' };
+      await assert.rejects(backup.confirmBackup(source, { ...completion, id: expired.id }), /confirmation/);
+      assert.match((await cli('complete', '12345')).stdout, /Saved encrypted archive 12345/);
+      await backup.confirmBackup(source, completion);
+      await assert.rejects(backup.confirmBackup(source, { ...completion, artifactId: '12346' }), /confirmation/);
+      assert.equal(await backup.claimBackup(source), null);
+      const after = (await ownerCall('admin_overview')).backup;
+      assert.equal(after.pending, '0');
+      assert.equal(Date.parse(after.lastSnapshotAt), Date.parse(receipt.capturedAt));
+    } finally {
+      await Promise.all([target.end(), worker.end()]);
+    }
   });
 });

@@ -7,6 +7,7 @@ const amounts = new Intl.NumberFormat("en-PK");
 const errors = {
   PASSWORD: "Sign in with your shared Salesperson account.",
   COUNTER: "This counter or account is not authorized for shared sales. Ask the Admin to check it.",
+  SETUP: "Connect to the internet to set up this counter. Ask the Owner to check that shared checkout is active if setup still fails.",
   INPUT: "Check the quantities or cash amount and try again.",
   CONFLICT: "The requested stock is unavailable or the original sale needs review.",
   REVIEW: "Ask the Admin to verify the original sale before taking another payment.",
@@ -16,7 +17,7 @@ const errors = {
   DRAWER: "Connect this counter and load an active offline allocation before recording drawer activity.",
   CLOSED: "This drawer is closed for today's business date.",
 };
-let panel = "sign-in", busy = false, signedIn = false, autoCheck = false, chosen, originalTotal, receiptKey, refundSelection;
+let panel = "sign-in", busy = false, signedIn = false, autoCheck = false, chosen, originalTotal, refundSelection, deferredSync;
 
 function amount(value) {
   const paisa = BigInt(value), fraction = paisa % 100n;
@@ -62,7 +63,6 @@ function apply(outcome) {
     show("payment"); el("tender").focus(); el("tender").select();
   } else if (outcome.state === "COMMITTED") {
     const receipt = outcome.receipt;
-    receiptKey = outcome.requestKey;
     el("receipt-local").hidden = !outcome.offline;
     el("receipt-shop").textContent = receipt.shopName;
     el("receipt-number").textContent = "Invoice " + receipt.number + " · " + receipt.businessDate;
@@ -94,6 +94,11 @@ async function run(operation, completed, recoverOnFailure = false) {
     busy = false;
     for (const button of document.querySelectorAll("button")) button.disabled = false;
     el("prepare").disabled = !cart.size;
+    if (deferredSync) {
+      const reply = deferredSync;
+      deferredSync = undefined;
+      void showSync(reply).catch(() => {});
+    }
   }
 }
 function recover() { void run(() => counter.recover(), apply, true); }
@@ -101,17 +106,16 @@ function updateSync(result) {
   const status = el("sync-status");
   status.textContent = result.needsReview ? "An offline sale needs Admin review."
     : result.sealPending ? "The allocation will close after its sales sync."
-      : [result.disconnected ? "Offline mode" : "", result.queued ? result.queued + " transaction(s) awaiting sync" : ""].filter(Boolean).join(" · ");
+      : [result.disconnected ? "Offline mode" : "", result.queued ? result.queued + " transaction(s) awaiting sync" : "",
+        result.lastUploadedAtMs ? "Last uploaded " + new Intl.DateTimeFormat("en-PK", { dateStyle: "short", timeStyle: "short",
+          timeZone: "Asia/Karachi" }).format(result.lastUploadedAtMs) : ""].filter(Boolean).join(" · ");
   status.hidden = !status.textContent;
   el("close-allocation").hidden = !result.canSeal || result.sealPending;
   el("sync-now").hidden = !result.disconnected && !result.queued && !result.sealPending && !result.needsReview;
 }
-async function sync(manual = false) {
-  if (!signedIn || busy || !["cart", "receipt", "refunds", "refund-receipt", "drawer"].includes(panel)) return;
-  if (manual) { void run(() => counter.sync(), updateSync); return; }
-  // Leave the search field responsive during the background check.
-  const result = await counter.sync();
-  if (!signedIn || busy) return;
+async function showSync(result) {
+  if (!signedIn) return;
+  if (busy) { deferredSync = result; return; }
   if (result.ok) {
     updateSync(result.result);
     if (panel === "drawer") {
@@ -119,16 +123,14 @@ async function sync(manual = false) {
       if (drawer.ok && panel === "drawer" && !busy) showDrawer(drawer.result);
     }
     if (panel === "refund-receipt" && !result.result.queued) el("refund-receipt-status").hidden = true;
-    if (panel === "receipt" && !el("receipt-local").hidden && !result.result.queued) {
-      const original = await counter.recover();
-      if (original.ok && original.result.requestKey === receiptKey && !original.result.offline) el("receipt-local").hidden = true;
-    }
+    if (panel === "receipt" && !result.result.queued) el("receipt-local").hidden = true;
   } else if (["PASSWORD", "COUNTER", "REVIEW", "CONFLICT", "INPUT"].includes(result.code)) {
     if (result.code === "PASSWORD" || result.code === "COUNTER") { signedIn = false; show("sign-in"); }
     else updateSync({ needsReview: true });
     el("error").textContent = errors[result.code];
   }
 }
+counter.onSyncStatus(reply => { void showSync(reply).catch(() => {}); });
 
 el("sign-in").addEventListener("submit", event => {
   event.preventDefault();
@@ -183,7 +185,7 @@ el("check-sale").addEventListener("click", recover);
 el("cancel-offline").addEventListener("click", () => void run(() => counter.cancelOffline(), () => {
   show("cart"); el("query").focus();
 }));
-el("sync-now").addEventListener("click", () => void sync(true));
+el("sync-now").addEventListener("click", () => void run(() => counter.sync(), updateSync));
 el("close-allocation").addEventListener("click", () => {
   if (!window.confirm("Close this offline allocation? The Owner can release its unused stock after the saved sales sync.")) return;
   void run(() => counter.sealOffline(), result => {
@@ -318,5 +320,4 @@ el("sign-out").addEventListener("click", () => void run(() => counter.signOut(),
 }));
 setInterval(() => {
   if (signedIn && autoCheck && panel === "recovery" && !busy) recover();
-  else void sync().catch(() => {});
 }, 10000);

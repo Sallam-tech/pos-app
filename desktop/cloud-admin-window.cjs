@@ -5,7 +5,7 @@ const { BrowserWindow, ipcMain } = require("electron");
 
 const page = path.join(__dirname, "cloud-admin.html");
 const pageUrl = pathToFileURL(page).href;
-const errors = new Set(["PASSWORD", "AUTHENTICATOR", "CODE", "OWNER", "EXPIRED", "UNAVAILABLE", "COUNTER", "ALLOCATION", "OPERATIONS"]);
+const errors = new Set(["PASSWORD", "OWNER", "SETUP", "EXPIRED", "UNAVAILABLE", "COUNTER", "ALLOCATION", "OPERATIONS"]);
 const operations = new Map([
   ["drawerReport", ["date"]], ["approveDrawer", ["id", "note"]],
   ["recoveryCounters", []], ["retireCounter", ["id"]], ["reportMissing", ["id", "note"]], ["inspectCheckout", ["id"]],
@@ -39,8 +39,7 @@ function createCloudAdminWindow({ payload, preferences, harden, icon, getCounter
       active.service ??= await loadSession();
       if (current !== active) return { ok: false, code: "UNAVAILABLE" };
       let result;
-      if (input.action === "sign-in" && fields === "action,email,password") result = await active.service.start(input.email, input.password);
-      else if (input.action === "verify" && fields === "action,code") result = await active.service.verify(input.code);
+      if (input.action === "sign-in" && fields === "action,email,password") result = await active.service.signIn(input.email, input.password);
       else if (input.action === "refresh" && fields === "action") result = await active.service.overview();
       else if (input.action === "register-counter" && fields === "action,label") result = await active.service.registerCounter(input.label);
       else if (input.action === "offline-allocations" && fields === "action") result = await active.service.offlineAllocations();

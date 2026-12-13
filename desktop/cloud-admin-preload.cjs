@@ -3,7 +3,6 @@ const { contextBridge, ipcRenderer } = require("electron");
 const command = value => ipcRenderer.invoke("shop-pos:cloud-admin", value);
 contextBridge.exposeInMainWorld("shopPOSCloudAdmin", Object.freeze({
   signIn: (email, password) => command({ action: "sign-in", email, password }),
-  verify: code => command({ action: "verify", code }),
   refresh: () => command({ action: "refresh" }),
   register: label => command({ action: "register-counter", label }),
   offlineAllocations: () => command({ action: "offline-allocations" }),

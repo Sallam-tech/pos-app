@@ -47,11 +47,12 @@ test("the shop builder stays on the reviewed runtime pins and Shop POS 1.0.0",()
  assert.match(main,/shop-setup\.html/);
 });
 
-test("the installed Shop POS EXE has a packaged owner sign-in before local counter setup",()=>{
+test("fresh Shop POS installs offer owner and cashier sign-in before local counter setup",()=>{
  const boot=main.slice(main.indexOf("async function boot()"));
  assert.match(boot,/if\(shopMode&&!fs\.existsSync\(path\.join\(dataRoot,"desktop-test\.json"\)\)\)/);
- assert.match(boot,/cloudAdmin\.open\(\);closeStartupWindow\(\);initializing=false;return;[\s\S]*child=spawn\(/);
- assert.match(boot,/if\(registration\.enrolled\)cloudCounter\.open\(\);else cloudAdmin\.open\(\);/);
+ assert.match(boot,/buttons:\["Owner sign-in","Cashier sign-in","Set up local counter","Cancel"\]/);
+ assert.match(boot,/if\(choice\.response===0\)cloudAdmin\.open\(\);else cloudCounter\.open\(\);\s*closeStartupWindow\(\);initializing=false;return;[\s\S]*child=spawn\(/);
+ assert.match(boot,/if\(registration\?\.enrolled\|\|cashierEnrollment\)cloudCounter\.open\(\);else cloudAdmin\.open\(\);/);
  for(const asset of ["cloud-admin.html","cloud-admin.js","cloud-admin-window.cjs","cloud-admin-preload.cjs","cloud-counter.html","cloud-counter.js","cloud-counter-window.cjs","cloud-counter-preload.cjs","cloud-counter-store.cjs"]) assert.ok(payloadBuilder.includes('"'+asset+'"'));
  const login=readFileSync(path.resolve("desktop/cloud-admin.html"),"utf8");
  assert.match(login,/default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'/);

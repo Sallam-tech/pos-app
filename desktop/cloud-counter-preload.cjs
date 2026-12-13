@@ -9,6 +9,9 @@ contextBridge.exposeInMainWorld("shopPOSCounter", Object.freeze({
   recover: () => call("recover"),
   done: () => call("done"),
   sync: () => call("sync"),
+  onSyncStatus: callback => {
+    if (typeof callback === "function") ipcRenderer.on("shop-pos:counter-sync-status", (_event, reply) => callback(reply));
+  },
   sealOffline: () => call("sealOffline"),
   cancelOffline: () => call("cancelOffline"),
   refundStatus: () => call("refundStatus"),

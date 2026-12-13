@@ -5,9 +5,8 @@ const client = window.shopPOSCloudAdmin;
 const display = new Intl.NumberFormat("en-PK");
 const messages = {
   PASSWORD: "Check your owner email and password.",
-  AUTHENTICATOR: "This owner account needs a verified authenticator.",
-  CODE: "Enter the current six-digit code from your authenticator app.",
   OWNER: "Sign in with the owner account for this shop.",
+  SETUP: "Your shop's cloud database needs the latest Shop POS update. Ask the person managing Supabase to apply it.",
   EXPIRED: "Your sign-in expired. Sign in again to continue.",
   UNAVAILABLE: "Shop POS could not connect. Check your internet and try again.",
   COUNTER: "This counter setup could not be confirmed. Check that shared sales are active and retry with the original counter name.",
@@ -17,18 +16,17 @@ const messages = {
 let busy = false, expiration, allocations = [];
 
 function show(id, heading) {
-  for (const panel of ["sign-in", "verify", "dashboard"]) el(panel).hidden = panel !== id;
+  for (const panel of ["sign-in", "dashboard"]) el(panel).hidden = panel !== id;
   el("heading").textContent = heading;
 }
 
 function reset() {
   clearTimeout(expiration);
   el("password").value = "";
-  el("code").value = "";
   for (const id of ["drawer-history", "inspection-list", "recovery-counters", "operations-result"]) el(id).replaceChildren();
   el("drawer-history-form").reset(); el("inspection-search").reset();
   allocations = []; el("reserve-stock").hidden = true; el("allocation-products").value = ""; el("allocation-counter").replaceChildren();
-  for (const id of ["overview-status", "sales", "refunds", "net-sales", "invoices", "products", "counter-result"]) el(id).textContent = "";
+  for (const id of ["overview-status", "sales", "refunds", "net-sales", "invoices", "products", "counter-result", "backup-status"]) el(id).textContent = "";
   show("sign-in", "Sign in to Shop POS");
   el("email").focus();
 }
@@ -41,11 +39,21 @@ function rupees(value) {
 function showDashboard(result) {
   const { overview, expiresAtMs } = result;
   show("dashboard", overview.shopName);
-  el("overview-status").textContent = overview.ready ? "Shop activity for " + overview.businessDate : "Signed in. Shared sales and stock will appear here after your shop is connected.";
+  el("overview-status").textContent = overview.ready ? "Shop activity for " + overview.businessDate : "Shop linked. Shared sales and stock will appear after the shop's records are migrated and shared checkout is enabled.";
   el("figures").hidden = !overview.ready;
   el("register-counter").hidden = !overview.ready || !result.counterSetupAllowed;
   el("offline-stock").hidden = !overview.ready;
   el("operations").hidden = !overview.ready;
+  const backup = overview.ready ? overview.backup : undefined;
+  el("cloud-backups").hidden = !backup;
+  if (backup) {
+    const time = backup.lastSnapshotAt ? new Intl.DateTimeFormat("en-PK", { dateStyle: "medium", timeStyle: "short",
+      timeZone: "Asia/Karachi" }).format(new Date(backup.lastSnapshotAt)) : null;
+    const pending = BigInt(backup.pending);
+    const waiting = pending ? display.format(pending) + (pending === 1n ? " backup request waiting" : " backup requests waiting") : "";
+    el("backup-status").textContent = [time ? "Last successful backup " + time : "Awaiting first cloud backup", waiting]
+      .filter(Boolean).join(" · ");
+  }
   if (overview.ready && !el("drawer-date").value) el("drawer-date").value = overview.businessDate;
   if (overview.ready) {
     el("sales").textContent = rupees(overview.salesPaisa);
@@ -82,17 +90,8 @@ el("sign-in").addEventListener("submit", event => {
     const password = el("password").value;
     el("password").value = "";
     return client.signIn(el("email").value.trim(), password);
-  }, () => { show("verify", "Verify your sign-in"); el("code").focus(); });
-});
-el("verify").addEventListener("submit", event => {
-  event.preventDefault();
-  void run(() => {
-    const code = el("code").value;
-    el("code").value = "";
-    return client.verify(code);
   }, showDashboard);
 });
-el("start-again").addEventListener("click", () => void run(() => client.signOut(), reset));
 el("sign-out").addEventListener("click", () => void run(() => client.signOut(), reset));
 el("refresh").addEventListener("click", () => void run(() => client.refresh(), showDashboard));
 el("register-counter").addEventListener("submit", event => {
