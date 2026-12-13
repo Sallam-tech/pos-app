@@ -4,8 +4,8 @@ import { useEffect, useId, useRef, type ReactNode, type KeyboardEvent } from "re
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 
-export function Dialog({ open, onOpenChange, title, description, children, variant = "dialog" }: {
-  open: boolean; onOpenChange: (open: boolean) => void; title: string; description: string; children: ReactNode; variant?: "dialog" | "drawer";
+export function Dialog({ open, onOpenChange, title, description, children, variant = "dialog", hideClose = false }: {
+  open: boolean; onOpenChange: (open: boolean) => void; title: string; description: string; children: ReactNode; variant?: "dialog" | "drawer"; hideClose?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const id = useId();
@@ -38,7 +38,7 @@ export function Dialog({ open, onOpenChange, title, description, children, varia
     onCancel={(event) => { event.preventDefault(); onOpenChange(false); }}>
     <div className="mb-2 flex items-start justify-between gap-3">
       <h2 id={id + "-title"} className="section-title pt-2">{title}</h2>
-      <Button data-dialog-close variant="ghost" size="icon" aria-label="Close dialog" onClick={() => onOpenChange(false)}><Icon name="close" /></Button>
+      {!hideClose && <Button data-dialog-close variant="ghost" size="icon" aria-label="Close dialog" onClick={() => onOpenChange(false)}><Icon name="close" /></Button>}
     </div>
     <p id={id + "-description"} className="mb-6 text-sm leading-6 text-muted-foreground">{description}</p>
     {children}

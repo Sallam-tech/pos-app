@@ -27,19 +27,10 @@ $appIdMatch=[regex]::Match($installerSource,'(?m)^AppId=\{\{(?<id>[0-9a-fA-F-]{3
 if(-not $appIdMatch.Success){throw 'Unique Shop POS AppId required.'}
 $installerAppId=[Guid]::Parse($appIdMatch.Groups['id'].Value)
 if($installerAppId.ToString('D') -ine '42df49bf-db87-4125-8b4c-98232d8761ce'){throw 'Shop POS AppId mismatch.'}
-$uninstallKey='HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{'+$installerAppId.ToString('D').ToUpperInvariant()+'}_is1'
-if(Test-Path -LiteralPath $uninstallKey){throw 'Shop POS 1.0.0 is already installed; existing installation is retained.'}
+# Compiling only writes build artifacts. Setup checks the target Windows profile when it runs.
 $localAppData=[Environment]::GetFolderPath('LocalApplicationData')
 $installRoot=Join-Path $localAppData ('Programs\SalamTech\ShopPOS\'+$Release)
 $dataRoot=Join-Path $localAppData ('Programs\SalamTech\ShopPOSData\'+$Release)
-if((Join-Path $dataRoot 'test-results\sqlite-b1b-part1\b999999999').Length -gt 120){throw 'Protected shop backup path budget exceeded.'}
-if(Test-Path -LiteralPath $installRoot){throw 'The Shop POS installation directory already exists; existing files are retained.'}
-if(Test-Path -LiteralPath $dataRoot){throw 'The Shop POS data root already exists; existing shop data is retained.'}
-if(Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Shop POS.lnk')){throw 'The Shop POS desktop shortcut already exists; existing shortcuts are retained.'}
-$startMenuShortcut=Join-Path ([Environment]::GetFolderPath('Programs')) 'SalamTech\Shop POS.lnk'
-if(Test-Path -LiteralPath $startMenuShortcut){throw 'The Shop POS Start Menu shortcut already exists; existing shortcuts are retained.'}
-$dataParent=Join-Path $localAppData 'Programs\SalamTech';$parentInfo=Get-Item -LiteralPath $dataParent -ErrorAction SilentlyContinue
-if($parentInfo -and (-not $parentInfo.PSIsContainer -or ($parentInfo.Attributes -band [IO.FileAttributes]::ReparsePoint))){throw 'The existing per-user program parent is unavailable or redirected.'}
 if($installerSource -match '(?im)^\[Run\]' -or $installerSource -match '(?im)^\[(?:InstallDelete|UninstallDelete)\]'){throw 'Shop POS installer must not auto-run or delete files.'}
 if($installerSource -notmatch '(?im)^DefaultDirName=\{localappdata\}\\Programs\\SalamTech\\ShopPOS\\\{#AppRelease\}\r?$'){throw 'Shop POS destination mismatch.'}
 $artifactParent=[IO.Path]::GetDirectoryName($OutputDirectory);[void][IO.Directory]::CreateDirectory($artifactParent)

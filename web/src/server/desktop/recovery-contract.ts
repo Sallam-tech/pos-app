@@ -16,7 +16,7 @@ export function nativeMarker(module:MarkerModule,value:unknown):NativeMarker|nul
  if(module==="backup"){
   const expected=m.kind==="manual"?"key,kind":"archiveId,key,kind";
   if(Object.keys(m).sort().join(",")!==expected||m.kind!=="manual"&&(typeof m.archiveId!=="string"||!uuid.test(m.archiveId)))return markerFailure();
- }else if(Object.keys(m).sort().join(",")!=="context,key,kind,state,v"||m.v!==1||typeof m.context!=="string"||!/^[a-f0-9]{64}$/.test(m.context)||!["PENDING","CONFIRMED",...(["sales","expenses","invoices","cash"].includes(module)?["ATTEMPTED"]:[])].includes(String(m.state)))return markerFailure();
+ }else if(Object.keys(m).sort().join(",")!=="context,key,kind,state,v"||m.v!==1||typeof m.context!=="string"||!/^[a-f0-9]{64}$/.test(m.context)||!["PENDING","CONFIRMED",...(["sales","expenses","invoices","cash"].includes(module)||module==="returns"&&m.kind==="REFUND"?["ATTEMPTED"]:[])].includes(String(m.state)))return markerFailure();
  return value as NativeMarker;
 }
 export const sameNativeMarker=(a:NativeMarker|null,b:NativeMarker|null)=>a===null?b===null:b!==null&&Object.keys(a).length===Object.keys(b).length&&Object.entries(a).every(([k,v])=>(b as Record<string,unknown>)[k]===v);

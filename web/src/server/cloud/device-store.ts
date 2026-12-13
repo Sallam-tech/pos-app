@@ -9,6 +9,7 @@ export interface DeviceRecord {
   readonly label: string;
   readonly projectHost: string;
   readonly connectedAtMs: number;
+  readonly pendingClaim?: true;
 }
 const slotName = /^slot-[0-9]{8}$/;
 
@@ -24,7 +25,8 @@ export function createDeviceStore(directory: string) {
     const r = v as DeviceRecord;
     return !!r && typeof r.refreshToken === "string" && r.refreshToken.length > 0 && r.refreshToken.length < 4096
       && typeof r.shopName === "string" && r.shopName.length <= 200 && typeof r.label === "string" && r.label.length <= 80
-      && typeof r.projectHost === "string" && Number.isSafeInteger(r.connectedAtMs);
+      && typeof r.projectHost === "string" && Number.isSafeInteger(r.connectedAtMs)
+      && (r.pendingClaim === undefined || r.pendingClaim === true);
   };
   const store = {
     async load(): Promise<DeviceRecord | undefined> {

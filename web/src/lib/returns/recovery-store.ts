@@ -2,7 +2,7 @@
 import {desktopRecovery,desktopMarkerAccess} from "../desktop/recovery-store";
 type Kind="REFUND"|"DISPOSITION";
 // The ONLY persisted business-operation data is this <=512-byte, non-bearer marker.
-export interface RecoveryMarker { v: 1; context: string; key: string; kind: Kind; state: "PENDING" | "CONFIRMED" }
+export interface RecoveryMarker { v: 1; context: string; key: string; kind: Kind; state: "PENDING" | "ATTEMPTED" | "CONFIRMED" }
 const database = "pos-test-returns-recovery-v1", storeName = "marker", slot = "active";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const fail = () => new Error("Recovery storage unavailable. Mutations blocked.");
@@ -11,7 +11,8 @@ export function validateMarker(value: unknown): RecoveryMarker {
  const m = value as RecoveryMarker;
  if (Object.keys(m).sort().join(",") !== "context,key,kind,state,v" || m.v !== 1 ||
      typeof m.context !== "string" || !/^[0-9a-f]{64}$/.test(m.context) || typeof m.key !== "string" || !uuid.test(m.key) ||
-     (!["REFUND","DISPOSITION"].includes(m.kind)) || (m.state !== "PENDING" && m.state !== "CONFIRMED") ||
+     (!["REFUND","DISPOSITION"].includes(m.kind)) ||
+     (m.state !== "PENDING" && m.state !== "CONFIRMED" && !(m.kind === "REFUND" && m.state === "ATTEMPTED")) ||
      new TextEncoder().encode(JSON.stringify(m)).length > 512) throw fail();
  return m;
 }
@@ -64,6 +65,11 @@ export const claimMarker = (marker: RecoveryMarker) => access(true, current => {
 });
 export const confirmMarker = (expected: RecoveryMarker) => access(true, current => {
  if (!sameMarker(current, expected)) throw fail(); const next = { ...expected, state: "CONFIRMED" as const }; return { value: next, next };
+});
+export const armRefund = (expected: RecoveryMarker) => access(true, current => {
+ if (!sameMarker(current, expected) || expected.kind !== "REFUND" || expected.state !== "PENDING") throw fail();
+ const next = { ...expected, state: "ATTEMPTED" as const };
+ return { value: next, next };
 });
 // Caller must first obtain a FRESH authenticated authoritative terminal outcome, and may
 // call this only in response to the explicit acknowledgement button.

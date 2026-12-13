@@ -4,8 +4,12 @@ import {InvoicePaperHeader,InvoiceItemsTable} from "./invoice-presentation";
 import {displayInvoiceNumber} from "./invoice-reference";
 import {ReceiptPreview} from "@/components/demo/receipt-preview";
 import {decimalMoney,displayMoney} from "@/lib/sales/client";
-export function TestSaleReceipt({receipt,onDone}:{receipt:Receipt;onDone:()=>void}){
- return <ReceiptPreview backLabel="Acknowledge saved invoice" open onOpenChange={()=>{}} title="Saved Invoice" description="Read-only saved invoice. Done acknowledges this saved result; it does not create another sale." onDone={onDone} actionsAbove developerCredit initialLayout={receipt.branding?.receiptLayout??"ordinary"}>
+export function TestSaleReceipt({receipt,onDone,settling,actionError}:{receipt:Receipt;onDone:()=>void;settling?:boolean;actionError?:string}){
+ const checkout=settling!==undefined;
+ return <ReceiptPreview backLabel={checkout?"Finish this sale":"Close saved invoice"} open onOpenChange={open=>{if(!open&&!checkout)onDone();}}
+  title="Saved Invoice" description="Print the invoice or select Done."
+  onDone={onDone} stickyActions requireDone={checkout} donePending={settling} printDisabled={settling} developerCredit initialLayout={receipt.branding?.receiptLayout??"ordinary"}
+  extraActions={actionError&&<p role="alert" className="basis-full text-sm text-danger">{actionError}</p>}>
   <article className="grid gap-4 bg-white text-black">
    <InvoicePaperHeader shopName={receipt.shopName} address={receipt.branding?.address} phone={receipt.branding?.phone} notice="NOT A TAX INVOICE"/>
    <p className="break-all text-xs">Invoice: {displayInvoiceNumber(receipt.number)}<br/>Date: {receipt.businessDate} / {new Date(Number(receipt.recordedAtMs)).toLocaleTimeString("en-PK",{timeZone:"Asia/Karachi"})}</p>

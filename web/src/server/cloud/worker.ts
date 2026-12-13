@@ -8,6 +8,7 @@ import { readShopCloudConfig, type ShopCloudConfig } from "./production-link";
 import { openCloudSource, type CloudSource } from "./source";
 import { createSyncStateStore } from "./sync-state";
 import { openHashStore, type HashStore } from "./hash-store";
+import { createApi } from "./owner-api";
 
 export type CloudSyncState = "NOT_CONFIGURED" | "NOT_CONNECTED" | "BUILDING" | "CONNECTED" | "WAITING" | "RECONNECT_NEEDED" | "PAUSED";
 export interface CloudSyncStatus {
@@ -25,7 +26,7 @@ export interface CloudSyncStatus {
   readonly lastFullCheckAtMs: string | null;  // when the whole cloud copy was last proven equal to the shop
 }
 export class CloudSyncRejected extends Error {
-  constructor(readonly code: "NOT_CONFIGURED" | "INVALID_CODE" | "UNAVAILABLE") { super("Cloud sync unavailable."); this.name = "CloudSyncRejected"; }
+  constructor(readonly code: "NOT_CONFIGURED" | "INVALID_CODE" | "UNAVAILABLE" | "PUBLISHER_EXISTS") { super("Cloud sync unavailable."); this.name = "CloudSyncRejected"; }
 }
 const CODE = /^[0-9a-f]{20}$/;
 export const cleanConnectCode = (value: unknown): string => {
@@ -50,6 +51,12 @@ export async function startCloudSync(options: {
   let client: CloudClient | undefined, source: CloudSource | undefined, publisher: Publisher | undefined;
   let stopping = false, unavailable = false;
   let flight: Promise<unknown> = Promise.resolve();
+  let connectionChange: Promise<unknown> = Promise.resolve();
+  function changeConnection<T>(work: () => Promise<T>) {
+    const run = connectionChange.then(work);
+    connectionChange = run.catch(() => undefined);
+    return run;
+  }
 
   async function activate(rec: DeviceRecord): Promise<void> {
     if (!config) throw new CloudSyncRejected("NOT_CONFIGURED");
@@ -87,7 +94,8 @@ export async function startCloudSync(options: {
     const s = publisher.status();
     const authLost = s.lastError === "AUTH" || s.lastError === "FORBIDDEN";
     const state: CloudSyncState = authLost ? "RECONNECT_NEEDED" : s.lastError === "SOURCE" || s.lastError === "BAD" ? "PAUSED"
-      : s.lastError ? "WAITING" : s.phase === "REBUILD" || s.phase === null ? "BUILDING" : "CONNECTED";
+      : s.lastError || (record.pendingClaim && s.lastSuccessMs === null) ? "WAITING"
+        : s.phase === "REBUILD" || s.phase === null ? "BUILDING" : "CONNECTED";
     return {
       ...base, state,
       lastSyncedAtMs: s.lastSuccessMs === null ? null : String(s.lastSuccessMs),
@@ -98,41 +106,69 @@ export async function startCloudSync(options: {
     };
   }
 
-  return Object.freeze({
-    status,
-    /** Binds this computer to the owner's shop with a one-time code. Replaces any earlier connection. */
-    async connect(code: unknown, label: unknown): Promise<CloudSyncStatus> {
+  function connect(code: unknown, label: unknown, firstShopName?: string) {
+    return changeConnection(async () => {
       if (stopping) throw new CloudSyncRejected("UNAVAILABLE");
       if (!config) throw new CloudSyncRejected("NOT_CONFIGURED");
+      if (firstShopName !== undefined && record) throw new CloudSyncRejected("PUBLISHER_EXISTS");
       const clean = cleanConnectCode(code);
       const name = typeof label === "string" && label.trim() ? label.trim().slice(0, 60) : "Shop computer";
       await flight.catch(() => undefined);
       deactivate(); store.clear(); forgetHashes(); await devices.clear(); record = undefined;
       const enrolling = createCloudClient(config, options.fetcher);
       let latest = "";
-      const meta = { shopName: "", label: name, projectHost: config.projectHost, connectedAtMs: Date.now() };
+      let claimed = false;
+      const meta = { shopName: firstShopName ?? "", label: name, projectHost: config.projectHost, connectedAtMs: Date.now() };
       try {
-        const result = await enrolling.enroll(clean, name, async token => { latest = token; await devices.save({ ...meta, refreshToken: token }); });
+        const result = await enrolling.enroll(clean, name, async token => {
+          await devices.save({ ...meta, refreshToken: token, ...(firstShopName !== undefined ? { pendingClaim: true } as const : {}) });
+          latest = token;
+        }, firstShopName !== undefined);
+        claimed = true;
         meta.shopName = result.shopName;
         await devices.save({ ...meta, refreshToken: latest });
+      } catch (error) {
+        const uncertain = error instanceof CloudError && (error.kind === "NETWORK" || error.kind === "BUSY");
+        if (firstShopName !== undefined && latest && (claimed || uncertain)) {
+          // The claim may already be committed. Keep its device session so the publisher can
+          // check its status after reconnection instead of attempting another cloud claim.
+          record = await devices.load();
+          if (record) {
+            try { await activate(record); flight = flight.then(pulse, pulse); } catch { /* setup status shows the paused connection */ }
+          }
+          throw new CloudSyncRejected("UNAVAILABLE");
+        }
+        await devices.clear();
+        if (firstShopName !== undefined && error instanceof CloudError && error.kind === "CONFLICT") throw new CloudSyncRejected("PUBLISHER_EXISTS");
+        if (firstShopName !== undefined && error instanceof CloudError && error.status === 404) throw new CloudSyncRejected("NOT_CONFIGURED");
+        throw new CloudSyncRejected(error instanceof CloudError && error.kind === "NETWORK" ? "UNAVAILABLE" : "INVALID_CODE");
+      } finally { enrolling.forget(); }
+      try {
         record = await devices.load();
-        enrolling.forget();
         if (!record) throw new CloudSyncRejected("UNAVAILABLE");
         await activate(record);
       } catch (error) {
-        enrolling.forget(); deactivate(); record = undefined; store.clear(); await devices.clear();
-        if (error instanceof CloudSyncRejected) throw error;
-        // A wrong, used or expired code, a refused session and a network failure all look the same to the caller.
-        throw new CloudSyncRejected(error instanceof CloudError && error.kind === "NETWORK" ? "UNAVAILABLE" : "INVALID_CODE");
+        deactivate();
+        if (firstShopName === undefined) { record = undefined; store.clear(); await devices.clear(); }
+        throw error instanceof CloudSyncRejected ? error : new CloudSyncRejected("UNAVAILABLE");
       }
       flight = flight.then(pulse, pulse);
       return status();
+    });
+  }
+
+  return Object.freeze({
+    status,
+    ownerClient() {
+      if (!config || stopping) throw new CloudSyncRejected("NOT_CONFIGURED");
+      return createApi(config, { async load() { return null; }, async save() { /* Only the device session is durable. */ } }, options.fetcher);
     },
-    async disconnect(): Promise<CloudSyncStatus> {
+    connect,
+    disconnect(): Promise<CloudSyncStatus> { return changeConnection(async () => {
       await flight.catch(() => undefined);
       deactivate(); store.clear(); forgetHashes(); await devices.clear(); record = undefined;
       return status();
-    },
+    }); },
     async syncNow(): Promise<CloudSyncStatus> {
       if (!publisher) return status();
       flight = flight.then(pulse, pulse);   // runs in the background; callers poll status() while it works
@@ -140,6 +176,7 @@ export async function startCloudSync(options: {
     },
     async stop(): Promise<void> {
       stopping = true; clearInterval(timer);
+      await connectionChange;
       await flight.catch(() => undefined);
       deactivate();
     },

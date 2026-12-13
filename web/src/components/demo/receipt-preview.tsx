@@ -7,11 +7,12 @@ import { Dialog } from "@/components/ui/dialog";
 import { Select } from "@/components/ui/select";
 import { DeveloperCredit } from "./developer-credit";
 
-export function ReceiptPreview({ children, triggerLabel, triggerDescription, backLabel, triggerClassName, open: controlledOpen, onOpenChange, title = "Sample Receipt", description = "Sample only. Printing opens your browser print dialog.", actionsAbove = false, initialLayout = "ordinary", beforeReceipt, extraActions, printDisabled = false, onDone, developerCredit = false, onLayoutChange }: {
+export function ReceiptPreview({ children, triggerLabel, triggerDescription, backLabel, triggerClassName, open: controlledOpen, onOpenChange, title = "Sample Receipt", description = "Sample only. Printing opens your browser print dialog.", actionsAbove = false, initialLayout = "ordinary", beforeReceipt, extraActions, printDisabled = false, onDone, developerCredit = false, onLayoutChange, stickyActions = false, requireDone = false, donePending = false }: {
   onLayoutChange?: (layout: "ordinary" | "compact") => void;
   beforeReceipt?: ReactNode; extraActions?: ReactNode; printDisabled?: boolean; onDone?: () => void; developerCredit?: boolean;
   children: ReactNode; triggerLabel?: string; triggerDescription?: string; backLabel: string; triggerClassName?: string;
   open?: boolean; onOpenChange?: (open: boolean) => void; title?: string; description?: string; actionsAbove?: boolean; initialLayout?: "ordinary" | "compact";
+  stickyActions?: boolean; requireDone?: boolean; donePending?: boolean;
 }) {
   const [localOpen, setLocalOpen] = useState(false);
   const open = controlledOpen ?? localOpen;
@@ -26,13 +27,13 @@ export function ReceiptPreview({ children, triggerLabel, triggerDescription, bac
   };
   const actions = <div data-receipt-actions className="flex flex-wrap gap-3">
     <Button className="min-w-28" disabled={printDisabled} onClick={printReceipt}>Print</Button>
-    <Button className="min-w-28" variant="outline" title={backLabel} onClick={onDone ?? (() => setOpen(false))}>Done</Button>
+    <Button className="min-w-28" variant="outline" title={backLabel} loading={donePending} onClick={onDone ?? (() => setOpen(false))}>Done</Button>
     {extraActions}
     {printError && <p role="alert" className="basis-full text-sm text-danger">The print dialog could not open. Try Print again.</p>}
   </div>;
   return <>
     {controlledOpen === undefined && <Button variant="outline" className={triggerClassName} aria-label={triggerDescription} onClick={() => setOpen(true)}>{triggerLabel}</Button>}
-    {open && <Dialog open={open} onOpenChange={setOpen} title={title} description={description}>
+    {open && <Dialog open={open} onOpenChange={setOpen} title={title} description={description} hideClose={requireDone}>
       {actionsAbove && <div className="mb-4">{actions}</div>}
       <label htmlFor={layoutId} className="mb-2 block font-semibold">Print layout</label>
       <Select id={layoutId} value={compact ? "compact" : "ordinary"} onChange={(event) => { const layout = event.target.value === "compact" ? "compact" : "ordinary"; setLayout(layout); onLayoutChange?.(layout); }} className="mb-5">
@@ -40,7 +41,7 @@ export function ReceiptPreview({ children, triggerLabel, triggerDescription, bac
       </Select>
       {beforeReceipt}
       <div className="receipt-sheet rounded-md border p-4 sm:p-6">{children}{developerCredit && <DeveloperCredit />}</div>
-      {!actionsAbove && <div className="mt-5">{actions}</div>}
+      {!actionsAbove && <div className={stickyActions ? "sticky bottom-0 z-10 mt-5 border-t bg-card py-3" : "mt-5"}>{actions}</div>}
     </Dialog>}
     {open && createPortal(<div id="shop-pos-print-receipt" style={{ display: "none" }} data-layout={compact ? "compact" : "ordinary"}>
       {children}{developerCredit && <DeveloperCredit />}

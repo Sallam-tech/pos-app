@@ -10,6 +10,7 @@ import { inventoryRecoveryContext } from "./inventory-recovery-context";
 import type { LocalRequestContext } from "./https";
 
 const id = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
+const requestId = new RegExp("^" + id + "$");
 const operationRoute = new RegExp("^/api/admin/inventory/operations/(" + id + ")$");
 const recoveryRoute = new RegExp("^/api/admin/inventory/operations/(" + id + ")/recovery$");
 const route = new RegExp("^/api/admin/products(?:/(" + id + ")(/(?:receive|edit|selling-price|status|archive|reprice|adjust|events|movements))?)?$");
@@ -157,8 +158,28 @@ export function createInventoryDispatcher(gateway: AuthorizationGateway, schema:
       send(response, 200, result); // Service has confirmed COMMIT.
     } catch (failure) {
       const code = failure instanceof InventoryError ? failure.code : "UNAVAILABLE";
-      error(code === "CONFLICT" || code === "POLICY_PENDING" ? 409 : code === "NOT_FOUND" ? 404 :
-        code === "INVALID_INPUT" || code === "OVERFLOW" ? 400 : 503, code);
+      const status = code === "CONFLICT" || code === "POLICY_PENDING" ? 409 : code === "NOT_FOUND" ? 404 :
+        code === "INVALID_INPUT" || code === "OVERFLOW" ? 400 : 503;
+      const rejectedKind = action === "edit" ? "EDIT" : action === "archive" ? "ARCHIVE" : undefined;
+      const requestKey = (input as {requestKey?: unknown} | undefined)?.requestKey;
+      if (mutation && rejectedKind && status < 500 && typeof requestKey === "string" && requestId.test(requestKey) &&
+          typeof expected === "string" && expected === recoveryContext) {
+        try {
+          // Only a durable, exact-key cancellation can release a rejected edit or archive.
+          // Another concurrent execution may already have committed, in which case preserve recovery.
+          const terminal = await service.resolveOrCancel(session, {
+            requestKey, context: expected, kind: rejectedKind, action: "RECONCILE_OR_CANCEL",
+          });
+          live();
+          if (terminal.outcome === "CANCELLED") {
+            response.setHeader("X-Inventory-Context", expected);
+            response.setHeader("X-Inventory-Operation", rejectedKind);
+            send(response, status, { code, outcome: "CANCELLED", requestKey });
+            return;
+          }
+        } catch { /* Leave the original marker recoverable on uncertain outcomes. */ }
+      }
+      error(status, code);
     }
   };
 }

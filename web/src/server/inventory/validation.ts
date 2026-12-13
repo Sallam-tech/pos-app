@@ -94,7 +94,7 @@ export function parseCommand(kind: Kind, input: unknown): Record<string, string 
 export function parseQuery(input: unknown) {
  const o=object(input,[],["query","status","stock","cursor","limit"]);
  const rawQuery=text(o.query===undefined?"":o.query,120,true), query=rawQuery.toLowerCase(), status=o.status??"ALL", stock=o.stock??"ALL";
- if(typeof status!=="string" || typeof stock!=="string" || !["ALL","SELLING","STOPPED","ARCHIVED"].includes(status) || !["ALL","AVAILABLE","LOW","OUT"].includes(stock)) return reject();
+ if(typeof status!=="string" || typeof stock!=="string" || !["ALL","CURRENT","SELLING","STOPPED","ARCHIVED"].includes(status) || !["ALL","AVAILABLE","LOW","OUT"].includes(stock)) return reject();
  const limit=o.limit??50;
  if(typeof limit!=="number" || !Number.isInteger(limit) || limit<1 || limit>100) return reject();
  return {query,rawQuery,status:status as NonNullable<ProductQuery["status"]>,stock:stock as NonNullable<ProductQuery["stock"]>,

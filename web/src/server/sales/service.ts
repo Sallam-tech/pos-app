@@ -138,7 +138,7 @@ export function createSalesService(gateway:AuthorizationGateway,shopName:string,
  return Object.freeze({
   context:(r:Request)=>scope(r,false,async tx=>({context:await salesContext(tx)}),"DEPENDENCIES"),
   catalog:(r:Request,query="")=>scope(r,false,async tx=>{
-   text(query,120,true);const rows=await tx.all("SELECT p.id,p.code,p.name,p.size_label,p.unit,p.selling_price_m FROM products p WHERE p.selling_active=1 AND p.archived_at_ms IS NULL AND p.selling_price_m%100=0 AND (instr(p.name_key,?)>0 OR p.code=?) ORDER BY p.name_key,p.id LIMIT 100",[query.toLowerCase(),query.toUpperCase()]);
+   text(query,120,true);const rows=await tx.all("SELECT p.id,p.code,p.name,p.size_label,p.unit,p.selling_price_m FROM products p WHERE p.selling_active=1 AND p.archived_at_ms IS NULL AND p.selling_price_m%100=0 AND instr(pos_lower(p.name||' '||p.code||' '||coalesce(p.size_label,'')),?)>0 ORDER BY p.name_key,p.id LIMIT 100",[query.toLowerCase()]);
    const items=[];for(const row of rows){await load(tx,String(row.id));items.push({id:uuid(row.id),code:text(row.code,32),name:text(row.name,120),sizeLabel:row.size_label===null?null:text(row.size_label,40),unit:text(row.unit,4),sellingPricePaisa:money(String(row.selling_price_m)).toString()});}return {items};
   },"DEPENDENCIES"),
   get:(r:Request,id:unknown)=>scope(r,false,tx=>readReceipt(tx,uuid(id)),value=>[value.id]),
@@ -146,7 +146,7 @@ export function createSalesService(gateway:AuthorizationGateway,shopName:string,
    text(query,120,true);const anchor=cursor?await tx.get("SELECT business_date,recorded_at_ms FROM sales WHERE id=?",[uuid(cursor)]):undefined;if(cursor&&!anchor)return deny();const clauses=["(instr(pos_lower(invoice_number),?)>0 OR EXISTS(SELECT 1 FROM sale_lines l WHERE l.invoice_id=sales.id AND instr(pos_lower(l.name||' '||l.code),?)>0))"],values:import("../db/connection").SqlValue[]=[query.toLowerCase(),query.toLowerCase()];const dates=range?{from:calendar(range.from),to:calendar(range.to)}:query.trim()?undefined:recentSalesRange();if(dates){if(dates.from>dates.to)return deny();clauses.push("business_date BETWEEN ? AND ?");values.push(dates.from,dates.to);}if(anchor){clauses.push("(business_date,recorded_at_ms,id)<(?,?,?)");values.push(anchor.business_date,anchor.recorded_at_ms,cursor!);}const rows=await tx.all("SELECT id FROM sales WHERE "+clauses.join(" AND ")+" ORDER BY business_date DESC,recorded_at_ms DESC,id DESC LIMIT 51",values);
    const items=[];for(const row of rows.slice(0,50)){const saved=await readReceipt(tx,String(row.id));items.push({id:saved.id,number:saved.number,recordedAtMs:saved.recordedAtMs,totalPaisa:schema>=39?String((await tx.get("SELECT charged_m FROM invoice_revisions WHERE invoice_id=? ORDER BY revision DESC LIMIT 1",[saved.id]))?.charged_m??saved.totalPaisa):saved.totalPaisa,customerName:saved.customerName});}return {items,nextCursor:rows.length>50?items.at(-1)!.id:null};
   },value=>value.items.map(item=>item.id)),
-  operation:(r:Request,key:unknown,context:string)=>scope(r,false,tx=>terminal(tx,uuid(key),context)),
+  operation:(r:Request,key:unknown,context:string)=>scope(r,false,tx=>terminal(tx,uuid(key),context),value=>value.state==="COMMITTED"?[value.receipt.id]:[]),
   recovery:(r:Request,key:unknown,context:string,confirm:boolean)=>scope(r,true,async(tx,actor)=>{
    const k=uuid(key),value=await terminal(tx,k,context);if(!confirm||value.state!=="UNKNOWN")return value;
    await tx.run("INSERT INTO sale_cancellations VALUES(?,?,?,?,?)",[k,context,actor.principalId,actor.sessionId,now()]);return terminal(tx,k,context);

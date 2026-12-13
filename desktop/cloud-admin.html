@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Shop POS Owner Sign-In</title><link rel="stylesheet" href="setup.css"></head>
+<body><main>
+  <h1 id="heading">Sign in to Shop POS</h1>
+  <form id="sign-in" method="post">
+    <p>Use the owner account you already have for this shop.</p>
+    <label>Email<input id="email" type="email" maxlength="254" autocomplete="username" required></label>
+    <label>Password<input id="password" type="password" maxlength="512" autocomplete="current-password" required></label>
+    <button type="submit">Continue</button>
+  </form>
+  <form id="verify" method="post" hidden>
+    <label>Authenticator code<input id="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required></label>
+    <button type="submit">Sign in</button> <button type="button" id="start-again">Start again</button>
+  </form>
+  <section id="dashboard" hidden>
+    <p id="overview-status" role="status"></p>
+    <dl id="figures" hidden>
+      <dt>Sales before refunds</dt><dd id="sales"></dd>
+      <dt id="refunds-label" hidden>Cash refunds</dt><dd id="refunds" hidden></dd>
+      <dt id="net-sales-label" hidden>Sales after refunds</dt><dd id="net-sales" hidden></dd>
+      <dt>Invoices today</dt><dd id="invoices"></dd>
+      <dt>Active products</dt><dd id="products"></dd>
+    </dl>
+    <form id="register-counter" method="post" hidden>
+      <label>Shared counter name<input id="counter-name" maxlength="60" required></label>
+      <button type="submit">Register this counter</button>
+      <p id="counter-result" role="status"></p>
+    </form>
+    <section id="offline-stock" hidden>
+      <h2>Offline stock</h2>
+      <button type="button" id="load-allocations">Show counter allocations</button>
+      <form id="reserve-stock" method="post" hidden>
+        <label>Counter<select id="allocation-counter" required></select></label>
+        <p id="allocation-status" role="status"></p>
+        <div id="allocation-lines" hidden>
+          <label>Product code and quantity, separated by a comma. Enter one product per line.
+            <textarea id="allocation-products" rows="4" maxlength="24000"></textarea>
+          </label>
+          <button type="submit">Reserve offline stock</button>
+        </div>
+        <button type="button" id="release-stock" hidden>Release unused stock</button>
+      </form>
+    </section>
+    <section id="operations" hidden>
+      <details>
+        <summary>Drawer history and expenses</summary>
+        <form id="drawer-history-form" method="post">
+          <label>Business date<input id="drawer-date" type="date" required></label>
+          <button type="submit">View drawer history</button>
+        </form>
+        <div id="drawer-history"></div>
+      </details>
+      <details>
+        <summary>Inspect returned items</summary>
+        <form id="inspection-search" method="post">
+          <label>Invoice, refund or product<input id="inspection-query" maxlength="120"></label>
+          <button type="submit">Find pending returns</button>
+        </form>
+        <div id="inspection-list"></div>
+      </details>
+      <details>
+        <summary>Recover a lost counter</summary>
+        <button type="button" id="recovery-list">Show counters</button>
+        <div id="recovery-counters"></div>
+      </details>
+      <p id="operations-result" role="status"></p>
+    </section>
+    <button type="button" id="refresh">Refresh</button> <button type="button" id="sign-out">Sign out</button>
+  </section>
+  <p id="error" role="alert"></p>
+</main><script src="cloud-admin.js"></script></body></html>

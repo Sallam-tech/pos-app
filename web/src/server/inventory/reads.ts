@@ -25,6 +25,7 @@ const summary=summarySql(true),summaryFiltered=summarySql(false);
 export async function list(tx:AuthorizedTransaction,input:unknown) {
  const q=parseQuery(input),where:string[]=[],values:SqlValue[]=[];
  if(q.query) { where.push("(instr(p.name_key,?)>0 OR p.code=? OR i.value=?)");values.push(q.query,q.rawQuery.toUpperCase(),q.rawQuery); }
+ if(q.status==="CURRENT") where.push("p.archived_at_ms IS NULL");
  if(q.status==="SELLING") where.push("p.selling_active=1 AND p.archived_at_ms IS NULL");
  if(q.status==="STOPPED") where.push("p.selling_active=0 AND p.archived_at_ms IS NULL");
  if(q.status==="ARCHIVED") where.push("p.archived_at_ms IS NOT NULL");

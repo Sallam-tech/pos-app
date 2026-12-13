@@ -29,7 +29,11 @@ export function createReturnsDispatcher(gateway:AuthorizationGateway,schema:37|3
    const getContext=()=>{const h=req.headers["x-return-context"];if(typeof h!=="string"||!/^[0-9a-f]{64}$/.test(h)||req.rawHeaders.filter((v,i)=>i%2===0&&v.toLowerCase()==="x-return-context").length!==1)throw new ReturnError();return h;};
    if(p!=="/api/returns/invoices"&&!(p==="/api/admin/returns"&&!mutate)&&url.search)throw new ReturnError();let result:unknown;
    if(p==="/api/returns/context")result=await api.context(request,role);
-   else if(p==="/api/returns/invoices"){if([...url.searchParams.keys()].some(k=>!["query","cursor"].includes(k))||url.searchParams.getAll("query").length>1||url.searchParams.getAll("cursor").length>1)throw new ReturnError();result=await api.invoices(request,role,url.searchParams.get("query")??"",url.searchParams.get("cursor")??undefined);}
+   else if(p==="/api/returns/invoices"){
+    if([...url.searchParams.keys()].some(k=>!["query","cursor","limit"].includes(k))||["query","cursor","limit"].some(k=>url.searchParams.getAll(k).length>1))throw new ReturnError();
+    const limit=url.searchParams.get("limit");if(limit!==null&&!/^(?:[1-9]|[1-4][0-9]|50)$/.test(limit))throw new ReturnError();
+    result=await api.invoices(request,role,url.searchParams.get("query")??"",url.searchParams.get("cursor")??undefined,limit===null?50:Number(limit));
+   }
    else if(p==="/api/returns/quote")result=await api.quote(request,role,await readSalesBody(req));
    else if(p==="/api/pos/returns/requests"){const b=object(await readSalesBody(req),["requestKey","context","input"]);if(b.context!==(await api.context(request,role)).context)throw new ReturnError("CONFLICT");result=await api.prepareSalesperson(request,uuid(b.requestKey),b.input);}
    else if(execution.test(p)){const b=object(await readSalesBody(req),["confirmation","cashDate"]);result=await api.executeSalesperson(request,execution.exec(p)![1],String(b.confirmation),String(b.cashDate));}

@@ -103,10 +103,22 @@ export function useInventoryMutation(onSaved: (result: MutationResult) => void) 
    // Awaited durable claim precedes the ONLY POST. Never replay from a recovery lookup.
    const response = await fetch(path, { method: "POST", credentials: "same-origin", cache: "no-store", redirect: "error",
     headers: { "Content-Type": "application/json", "X-Inventory-Context": marker.context }, body: JSON.stringify({ ...proposal, requestKey: marker.key }), signal: AbortSignal.timeout(15000) });
-   if (!response.ok) throw new InventoryClientError();
-   // Happy path uses the committed POST body. Recovery GET stays for UNKNOWN/crash only.
    if (response.headers.get("X-Inventory-Context") !== marker.context ||
        response.headers.get("X-Inventory-Operation") !== kind) throw new InventoryClientError();
+   if (!response.ok) {
+    const rejection = await response.json();
+    if ((kind !== "EDIT" && kind !== "ARCHIVE") || ![400, 404, 409].includes(response.status) ||
+        rejection?.outcome !== "CANCELLED" || rejection.requestKey !== marker.key) throw new InventoryClientError();
+    const confirmed = await confirmMarker(marker);
+    await acknowledgeMarker(confirmed);
+    ownedKey.current = null;
+    publish({ ready: true, marker: null, fault: false, busy: false }); changed();
+    setError(response.status === 409 ? "This product changed or an identifier is already in use. Check the latest product details before trying again."
+      : response.status === 404 ? "This product is no longer available. Reload Products."
+      : "The product details were rejected. Check the values and try again.");
+    return;
+   }
+   // Happy path uses the committed POST body. Recovery GET stays for UNKNOWN/crash only.
    const posted = await response.json() as MutationResult;
    if (!posted || typeof posted.operationId !== "string" || !posted.product || typeof posted.product.id !== "string" ||
        typeof posted.product.name !== "string") throw new InventoryClientError();

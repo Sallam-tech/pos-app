@@ -53,6 +53,19 @@ it("keeps the old behaviour: empty search lists every bill, bill number search w
  expect(await find("zz-no-such-thing")).toEqual([]);
 });
 
+it("pages product-name results without repeating or skipping a bill",async()=>{
+ const query="test return product",all=await find(query),seen:string[]=[];
+ expect(all.length).toBeGreaterThan(1);
+ let cursor:string|undefined;
+ do{
+  const page=await api.invoices(staff,"SALESPERSON",query,cursor,1);
+  expect(page.items).toHaveLength(1);
+  seen.push(page.items[0].invoiceId);
+  cursor=page.nextCursor??undefined;
+ }while(cursor&&seen.length<=all.length);
+ expect(seen).toEqual(all.map(bill=>bill.invoiceId));
+});
+
 it("results carry only public sale fields for the Salesperson: no cost, profit, stock or barcode",async()=>{
  const all=await find("");expect(all.length).toBeGreaterThanOrEqual(3);
  for(const bill of all){

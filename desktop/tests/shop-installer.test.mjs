@@ -7,6 +7,7 @@ const installer=readFileSync(path.resolve("desktop/installer-shop.iss"),"utf8");
 const build=readFileSync(path.resolve("desktop/build-shop.ps1"),"utf8");
 const main=readFileSync(path.resolve("desktop/main.cjs"),"utf8");
 const testInstaller=readFileSync(path.resolve("desktop/installer.iss"),"utf8");
+const payloadBuilder=readFileSync(path.resolve("desktop/build-payload.mjs"),"utf8");
 
 test("Shop POS 1.0.0 has its own install identity and does not launch or delete data",()=>{
  assert.match(installer,/^AppId=\{\{42df49bf-db87-4125-8b4c-98232d8761ce\}$/mi);
@@ -44,4 +45,15 @@ test("the shop builder stays on the reviewed runtime pins and Shop POS 1.0.0",()
  assert.match(build,/codeSigned=\$false/);
  assert.match(main,/shopMode=installation\.mode==="production"/);
  assert.match(main,/shop-setup\.html/);
+});
+
+test("the installed Shop POS EXE has a packaged owner sign-in before local counter setup",()=>{
+ const boot=main.slice(main.indexOf("async function boot()"));
+ assert.match(boot,/if\(shopMode&&!fs\.existsSync\(path\.join\(dataRoot,"desktop-test\.json"\)\)\)/);
+ assert.match(boot,/cloudAdmin\.open\(\);closeStartupWindow\(\);initializing=false;return;[\s\S]*child=spawn\(/);
+ assert.match(boot,/if\(registration\.enrolled\)cloudCounter\.open\(\);else cloudAdmin\.open\(\);/);
+ for(const asset of ["cloud-admin.html","cloud-admin.js","cloud-admin-window.cjs","cloud-admin-preload.cjs","cloud-counter.html","cloud-counter.js","cloud-counter-window.cjs","cloud-counter-preload.cjs","cloud-counter-store.cjs"]) assert.ok(payloadBuilder.includes('"'+asset+'"'));
+ const login=readFileSync(path.resolve("desktop/cloud-admin.html"),"utf8");
+ assert.match(login,/default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'/);
+ assert.doesNotMatch(login,/https?:\/\//);
 });

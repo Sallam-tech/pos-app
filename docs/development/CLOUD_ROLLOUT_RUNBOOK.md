@@ -1,5 +1,17 @@
 # Cloud sync rollout runbook (Part 4)
 
+## Shared Windows app handoff
+
+The current build runs as Shop POS on Windows. Supabase provides sign-in, the shared database and the API. Sections A–G below record the November legacy publisher and Remote viewer rollout.
+
+1. Pull the release commit from `master` and confirm the target Supabase project in the Dashboard. Review the project's backup and restore status before changing its schema.
+2. Check the target's migration history and actual schema. For a CLI-managed project, review `supabase migration list --remote` and `supabase db push --dry-run --remote` before deploying the pending files from `supabase/migrations` in timestamp order. The November migration files are the prerequisites for the December shared-counter migrations. If the November SQL was applied in the Dashboard, verify it before reconciling the CLI migration history. The Dashboard SQL Editor does not update that history. [Supabase migration guide](https://supabase.com/docs/guides/deployment/database-migrations)
+3. Verify the December migrations through `20261213000003_pos_shared_inspection.sql` on disposable staging records. Check owner sign-in, counter registration, outage recovery, drawer history, lost counters and returned-item inspection.
+4. Keep shared checkout disabled for the live shop until the encrypted SQLite restore rehearsal and reconciliation are complete and the Owner approves the cutover. The schema migrations create the shared tables and functions. Importing the shop records and enabling the shared shop are separate steps.
+5. Test the same Windows installer on two separate networks. Verify owner sign-in, reconnect replay and an in-place update using disposable local data before using it at the shop.
+
+## November legacy rollout record
+
 Date: 26 November 2026. Status: **installers built and verified; production Supabase NOT yet set up (checked 26 Nov: cloud functions missing, anonymous sign-ins off).** Every step marked OWNER needs the owner's own hands or explicit approval. No service-role key and no database password is ever needed by the apps or by Claude.
 
 ## A. Before production (already done on staging)
@@ -23,7 +35,7 @@ Date: 26 November 2026. Status: **installers built and verified; production Supa
 
 ### How they were built
 - Next: `node node_modules/next/dist/bin/next build` in `web` (build `N7iPKUWkV7FCphI9ouTyj`).
-- Shop: `desktop\build-shop.ps1 -VerifiedNextApp web -ElectronDirectory D:\POS-build-tools\electron-45.4.1 -NodeExecutable D:\POS-build-tools\node\node.exe -NodeLicense D:\POS-build-tools\node\LICENSE.txt -InnoCompiler D:\POS-build-tools\inno-7.1.1\ISCC.exe -OutputDirectory build\shop-<name>\bundle`. It refuses to run while Shop POS 1.0.0 or its data folder exists on the build laptop.
+- Shop: `desktop\build-shop.ps1 -VerifiedNextApp web -ElectronDirectory D:\POS-build-tools\electron-45.4.1 -NodeExecutable D:\POS-build-tools\node\node.exe -NodeLicense D:\POS-build-tools\node\LICENSE.txt -InnoCompiler D:\POS-build-tools\inno-7.1.1\ISCC.exe -OutputDirectory build\shop-<name>\bundle`. Current versions compile into a new artifact directory. Use absolute input and output paths.
 - Viewer: `remote\build-remote.ps1` with the same pinned Electron 45.4.1, Node and Inno, and `-CloudConfig` = a JSON file with only `url` and `publishableKey`.
 - Both are unsigned (Windows SmartScreen warns once: More info, Run anyway).
 
@@ -41,7 +53,7 @@ Date: 26 November 2026. Status: **installers built and verified; production Supa
 
 ## F. Rollback
 - Disconnect in the shop's Cloud sync section, and revoke the computer in Remote. The shop database is never changed by sync, so nothing needs repairing.
-- To remove the cloud copy, drop schema `pos` in the production SQL editor (OWNER decision; the shop is unaffected).
+- The shared database depends on schema `pos` for shop identity and owner access. Keep this schema and its history when rolling back the legacy viewer.
 
 ## G. Not yet built
 - Daily full reconciliation of cloud against the shop database.

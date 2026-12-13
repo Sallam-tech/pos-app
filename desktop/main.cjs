@@ -5,6 +5,9 @@ const {createHash,X509Certificate,randomUUID}=require("node:crypto");
 const {verifyPayload:verifyPayloadRaw}=require("./payload-integrity.cjs");
 const {resolveInstalledDataRoot:resolveInstalledDataRootRaw}=require("./data-root-policy.cjs");
 const {passwordInput,cookiesForRole}=require("./shared-login.cjs");
+const {createCloudAdminWindow}=require("./cloud-admin-window.cjs");
+const {createCloudCounterWindow}=require("./cloud-counter-window.cjs");
+const {createCloudCounterStore}=require("./cloud-counter-store.cjs");
 const fs=require("node:fs"),path=require("node:path"),{pathToFileURL}=require("node:url");
 // A short stage reference lets support see WHY startup failed without changing the owner-facing message.
 // It carries a stage name and at most 300 characters of helper error text: never passwords, keys or shop data.
@@ -71,6 +74,9 @@ function harden(window,allowed){
 }
 const appIcon=path.join(__dirname,"shop-logo.ico");
 function preferences(partition,preload){return {nodeIntegration:false,nodeIntegrationInWorker:false,nodeIntegrationInSubFrames:false,contextIsolation:true,sandbox:true,webSecurity:true,allowRunningInsecureContent:false,webviewTag:false,devTools:false,partition,...(preload?{preload}:{})};}
+let counterStore;
+const cloudAdmin=createCloudAdminWindow({payload,preferences,harden,icon:appIcon,getCounterStore:()=>counterStore});
+const cloudCounter=createCloudCounterWindow({payload,preferences,harden,icon:appIcon,getStore:()=>counterStore});
 function closeStartupWindow(){if(startupWindow&&!startupWindow.isDestroyed())startupWindow.destroy();startupWindow=undefined;}
 // Plain-language progress for the "Opening Shop POS" window. Keys are main-process steps and the backend's
 // own startup-stage names; the text comes only from this fixed list, never from the backend message itself.
@@ -233,13 +239,15 @@ function unavailable(error){
 async function close(){
  diagnostic("CLOSE_REQUESTED");
  if(shutdownStarted)return;shutdownStarted=true;setupValues=undefined;
+ cloudAdmin.close();
+ cloudCounter.close();
  for(const window of roleWindows.values())if(!window.isDestroyed())window.hide();
  if(child?.connected){diagnostic("NODE_STOP_SENT");child.send({type:"stop"},error=>{if(error){quitting=true;app.quit();}});return;}
  quitting=true;app.quit();
 }
 app.on("before-quit",event=>{if(!quitting){event.preventDefault();void close();}});
 app.on("window-all-closed",()=>{if(!initializing&&!startupWindow&&!setupWindow&&!pendingSetup&&!ownerWindow)void close();});
-app.on("second-instance",()=>{for(const window of roleWindows.values()){window.show();window.focus();break;}});
+app.on("second-instance",()=>{if(cloudCounter.focus()||cloudAdmin.focus())return;for(const window of roleWindows.values()){window.show();window.focus();break;}});
 app.on("web-contents-created",(_event,contents)=>{contents.on("will-attach-webview",event=>event.preventDefault());});
 function installerGuard(){return new Promise((resolve,reject)=>{
  // Same one-process "-ExecutionPolicy RemoteSigned" as protectData(); see the note there.
@@ -267,7 +275,28 @@ async function boot(){
   app.whenReady().then(()=>{if(!shutdownStarted&&!quitting)showStartupWindow();}),
   installerGuard().then(()=>{if(!shutdownStarted&&!quitting)return verifyPayload(root);})
  ]);if(shutdownStarted||quitting)return;
- Menu.setApplicationMenu(Menu.buildFromTemplate([{label:shopMode||evaluationMode?"Shop POS":"Shop POS TEST",submenu:[{label:"Salesperson",click:()=>roleWindow("SALESPERSON")},{label:"Admin",click:()=>roleWindow("ADMIN")},{label:shopMode?"Recover protected archive...":"Recover disposable TEST archive...",click:()=>void chooseRecovery()},{type:"separator"},{label:"Exit",click:()=>void close()}]}]));
+ const ownerSignIn={label:"Owner sign-in…",click:()=>cloudAdmin.open()};
+ const exitItem={label:"Exit",click:()=>void close()};
+ if(shopMode&&!fs.existsSync(path.join(dataRoot,"desktop-test.json"))){
+  counterStore=createCloudCounterStore(dataRoot);
+  const registration=counterStore.load().registration;
+  const sharedCounter={label:"Shared counter",click:()=>cloudCounter.open()};
+  const useCloudMenu=()=>Menu.setApplicationMenu(Menu.buildFromTemplate([{label:"Shop POS",submenu:[ownerSignIn,sharedCounter,exitItem]}]));
+  if(registration){
+   useCloudMenu();
+   if(registration.enrolled)cloudCounter.open();else cloudAdmin.open();
+   closeStartupWindow();initializing=false;return;
+  }
+  const choice=await dialog.showMessageBox(startupWindow,{type:"question",title:"Shop POS",message:"Open Shop POS",buttons:["Owner sign-in","Set up local counter","Cancel"],defaultId:0,cancelId:2,noLink:true});
+  if(shutdownStarted||quitting)return;
+  if(choice.response===0){
+   useCloudMenu();
+   cloudAdmin.open();closeStartupWindow();initializing=false;return;
+  }
+  if(choice.response!==1){void close();return;}
+  counterStore=undefined;
+ }
+ Menu.setApplicationMenu(Menu.buildFromTemplate([{label:shopMode||evaluationMode?"Shop POS":"Shop POS TEST",submenu:[{label:"Salesperson",click:()=>roleWindow("SALESPERSON")},{label:"Admin",click:()=>roleWindow("ADMIN")},...(shopMode?[ownerSignIn]:[]),{label:shopMode?"Recover protected archive...":"Recover disposable TEST archive...",click:()=>void chooseRecovery()},{type:"separator"},exitItem]}]));
  const environment={...process.env,NODE_ENV:"test",NEXT_TELEMETRY_DISABLED:"1"};for(const key of Object.keys(environment))if(/^(?:NODE_OPTIONS|NODE_PATH|NODE_EXTRA_CA_CERTS|NODE_V8_COVERAGE|ELECTRON_RUN_AS_NODE|ELECTRON_EXTRA_LAUNCH_ARGS)$/i.test(key))delete environment[key];
  environment.PATH=path.join(root,"runtime")+path.delimiter+(environment.PATH??"");
  child=spawn(path.join(root,"runtime/node.exe"),[path.join(payload,"server/desktop/test-entry.js")],{env:environment,cwd:dataRoot,windowsHide:true,stdio:["ignore","ignore","ignore","ipc"]});

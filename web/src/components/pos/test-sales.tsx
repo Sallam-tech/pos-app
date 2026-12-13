@@ -1,78 +1,297 @@
 "use client";
-import {cashToday} from "@/lib/cash/client";
-import {RevisedSaleReceipt} from "./test-revised-receipt";
-import type {RevisedReceipt} from "@/server/invoices/model";
-import {useEffect,useEffectEvent,useRef,useState} from "react";
+
+import {useEffect,useEffectEvent,useLayoutEffect,useRef,useState} from "react";
 import {Button} from "@/components/ui/button";
-import {Dialog} from "@/components/ui/dialog";
-import {InvoiceReference} from "./invoice-reference";
 import {Input} from "@/components/ui/input";
 import {Field} from "@/components/ui/field";
+import {cashToday} from "@/lib/cash/client";
 import {salesFetch,displayMoney,quote,prepareCashSale,submitCashSale,submitSale,restoreSale,acknowledgeSale,type CatalogProduct} from "@/lib/sales/client";
 import {readMarker,type RecoveryMarker} from "@/lib/sales/recovery-store";
 import type {Receipt} from "@/server/sales/service";
+import type {RevisedReceipt} from "@/server/invoices/model";
+import {InvoiceReference} from "./invoice-reference";
+import {RevisedSaleReceipt} from "./test-revised-receipt";
 import {TestSaleReceipt} from "./test-sale-receipt";
-type Item={product:CatalogProduct;quantity:string;price:string;discount:string};
-export function TestSales({cashManaged=false}:{cashManaged?:boolean}){
- const [retained,setRetained]=useState<{expectedChargePaisa:string;labels:{name:string;quantity:string;totalPaisa:string}[]}|null>(null);
- const [admitted,setAdmitted]=useState<Awaited<ReturnType<typeof prepareCashSale>>|null>(null),[cashDate,setCashDate]=useState(cashToday),[cashConfirmed,setCashConfirmed]=useState(false);
- const [catalog,setCatalog]=useState<CatalogProduct[]>([]),[items,setItems]=useState<Item[]>([]),[query,setQuery]=useState(""),[customer,setCustomer]=useState(""),[phone,setPhone]=useState(""),[cash,setCash]=useState("");
- const [ready,setReady]=useState(false),[blocked,setBlocked]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState(""),[review,setReview]=useState(false),[marker,setMarker]=useState<RecoveryMarker|null>(null),[receipt,setReceipt]=useState<Receipt|null>(null),[cancelled,setCancelled]=useState(false);
- useEffect(()=>{if(!admitted)return;let day=cashToday();const timer=setInterval(()=>{const current=cashToday();if(current!==day){day=current;setCashConfirmed(false);}},1000);return()=>clearInterval(timer);},[admitted]);
- const running=useRef(false),observed=useRef<RecoveryMarker|null>(null);
- const refresh=async()=>{
-  try{const m=await readMarker();if(!m&&observed.current){setItems([]);setCash("");setCustomer("");setPhone("");setReceipt(null);setCancelled(false);}observed.current=m;setMarker(m);setBlocked(!!m);setReady(true);if(m){try{const r=await restoreSale();setMarker(r.marker);if(r.outcome?.state==="COMMITTED")setReceipt(r.outcome.receipt);setCancelled(r.outcome?.state==="CANCELLED");}catch{if(cashManaged){try{const r=await fetch("/api/counter-cash/admissions/"+m.key+"?kind=SALE",{credentials:"same-origin",cache:"no-store",redirect:"error"});if(r.ok){const v=await r.json();setRetained(v.retainedSale??null);}}catch{/* Original operation stays blocked. */}}setError("Operation UNKNOWN. Original key retained; no replacement sale is allowed. Sign in again if needed; Admin can reconcile or cancel this key.");}}}
-  catch{setReady(false);setBlocked(true);setError("Durable recovery storage unavailable. Sales blocked.");}
- };
- const restore=useEffectEvent(()=>refresh());
- useEffect(()=>{let active=true;void salesFetch("/api/pos/products").then(r=>{if(active)setCatalog(r.items);}).catch(()=>{if(active)setError("Catalog unavailable.");});void Promise.resolve().then(()=>{if(active)void restore();});const channel=new BroadcastChannel("pos-test-sales-changes");channel.onmessage=()=>{void restore();};return()=>{active=false;channel.close();};},[]);
- useEffect(()=>{if(!query.trim())return;let active=true;const timer=setTimeout(()=>{void salesFetch("/api/pos/products?query="+encodeURIComponent(query.trim())).then(r=>{if(active)setCatalog(r.items);}).catch(()=>{if(active)setError("Catalog search unavailable.");});},150);return()=>{active=false;clearTimeout(timer);};},[query]);
- const changed=()=>{const c=new BroadcastChannel("pos-test-sales-changes");c.postMessage("changed");c.close();};
- const totals=items.map(i=>quote(i.price,i.quantity,i.discount)),rawSum=totals.every(v=>v!==null)?totals.reduce((a,b)=>a+BigInt(b!),BigInt(0)):null;
- const valid=!!items.length&&rawSum!==null&&rawSum>BigInt(0)&&rawSum<=BigInt("9223372036854775807"),sum=items.length===0?BigInt(0):valid?rawSum:null;
- const add=(p:CatalogProduct)=>{setItems(old=>{const found=old.find(i=>i.product.id===p.id);return found?old.map(i=>i===found&&/^[1-9][0-9]{0,11}$/.test(i.quantity)&&BigInt(i.quantity)<BigInt("999999999999")?{...i,quantity:(BigInt(i.quantity)+BigInt(1)).toString()}:i):old.length>=50?old:[...old,{product:p,quantity:"1",price:(BigInt(p.sellingPricePaisa)/BigInt(100)).toString(),discount:"0"}];});setQuery("");};
- const edit=(id:string,field:"quantity"|"price"|"discount",v:string)=>setItems(old=>old.map(i=>i.product.id===id?{...i,[field]:v}:i));
- const submit=async()=>{
-  if(running.current||blocked||!ready||!valid)return;running.current=true;setBusy(true);setReview(false);setError("");
-  try{const cashPaisa=cash===""?null:/^[1-9][0-9]{0,16}$/.test(cash)?(BigInt(cash)*BigInt(100)).toString():undefined;if(cashPaisa===undefined)throw Error();
-   const r=await submitSale(items.map(i=>({productId:i.product.id,quantity:i.quantity,unitPricePaisa:(BigInt(i.price)*BigInt(100)).toString(),discountPercent:i.discount})),cashPaisa,customer,phone);
-   observed.current=r.marker;setMarker(r.marker);setBlocked(true);if(r.outcome?.state!=="COMMITTED")throw Error();setReceipt(r.outcome.receipt);
-  }catch{setError("Save unconfirmed or rejected. Keep the original key; do not create a replacement sale.");await refresh();}
-  finally{running.current=false;setBusy(false);changed();}
- };
- const allowCash=async()=>{if(running.current||blocked||!ready||!valid)return;running.current=true;setBusy(true);setError("");try{if(!/^[1-9][0-9]{0,16}$/.test(cash))throw Error("Enter planned tender before admission.");const value=await prepareCashSale(items.map(i=>({productId:i.product.id,quantity:i.quantity,unitPricePaisa:(BigInt(i.price)*BigInt(100)).toString(),discountPercent:i.discount})),(BigInt(cash)*BigInt(100)).toString(),customer,phone);setAdmitted(value);setMarker(value.marker);observed.current=value.marker;setBlocked(true);setCashConfirmed(false);}catch{setError("Cash admission unconfirmed. Do not hand over cash; retain the original key.");await refresh();}finally{running.current=false;setBusy(false);}};
- const saveCash=async()=>{if(running.current||!admitted||!cashConfirmed||!sum||!/^[1-9][0-9]{0,16}$/.test(cash)||BigInt(cash)*BigInt(100)<sum)return;running.current=true;setBusy(true);setError("");const value=admitted;setAdmitted(null);setReview(false);try{const r=await submitCashSale(value.marker,value.command,cashDate,(BigInt(cash)*BigInt(100)).toString());observed.current=r.marker;setMarker(r.marker);if(r.outcome?.state!=="COMMITTED")throw Error();setReceipt(r.outcome.receipt);}catch{setError("Sale outcome unconfirmed. Keep its original key; no second cash handover.");await refresh();}finally{running.current=false;setBusy(false);changed();}};
- const done=async()=>{if(!marker||running.current)return;running.current=true;setBusy(true);try{await acknowledgeSale(marker,receipt?.id);observed.current=null;setMarker(null);setReceipt(null);setItems([]);setCash("");setCustomer("");setPhone("");setCancelled(false);setBlocked(false);setAdmitted(null);setRetained(null);setCashConfirmed(false);setError("");changed();}catch{setError("Acknowledgement unconfirmed. Original operation remains blocked.");}finally{setBusy(false);running.current=false;}};
+
+type Item = {product:CatalogProduct;quantity:string;price:string;discount:string};
+type Admission = Awaited<ReturnType<typeof prepareCashSale>> & {day:string};
+type RetainedSale = {expectedChargePaisa:string;labels:{name:string;quantity:string;totalPaisa:string}[]};
+const maxPaisa = BigInt("9223372036854775807"), maxQuantity = BigInt("999999999999");
+const wholeQuantity = /^[1-9][0-9]{0,11}$/;
+const quantityId = (id:string) => "sale-quantity-" + id;
+const optionId = (id:string) => "sale-option-" + id;
+const saleChannel = "pos-test-sales-changes";
+
+function notifySaleChange() {
+ if (typeof BroadcastChannel === "undefined") return;
+ const channel = new BroadcastChannel(saleChannel);
+ channel.postMessage("changed");
+ channel.close();
+}
+
+export function TestSales({cashManaged=false}:{cashManaged?:boolean}) {
+ const [items,setItems]=useState<Item[]>([]), [query,setQuery]=useState(""), [activeIndex,setActiveIndex]=useState(-1);
+ const [catalog,setCatalog]=useState<{query:string;items?:CatalogProduct[]}>({query:""});
+ const [customer,setCustomer]=useState(""), [phone,setPhone]=useState(""), [cash,setCash]=useState("");
+ const [admitted,setAdmitted]=useState<Admission|null>(null), [today,setToday]=useState(cashToday), [verifiedDate,setVerifiedDate]=useState("");
+ const [ready,setReady]=useState(false), [busy,setBusy]=useState(false), [checking,setChecking]=useState(false), [error,setError]=useState("");
+ const [marker,setMarker]=useState<RecoveryMarker|null>(null), [receipt,setReceipt]=useState<Receipt|null>(null), [cancelled,setCancelled]=useState(false);
+ const [retained,setRetained]=useState<RetainedSale|null>(null);
+ const running=useRef(false), searchInput=useRef<HTMLInputElement>(null), cashHeading=useRef<HTMLHeadingElement>(null);
+ const focusQuantity=useRef<string|null>(null), focusSearch=useRef(true);
+ const search=query.trim(), options=search&&catalog.query===search?catalog.items:undefined, highlighted=options?.[activeIndex];
+
+ const totals=items.map(item=>quote(item.price,item.quantity,item.discount));
+ const rawSum=totals.every(total=>total!==null)?totals.reduce((sum,total)=>sum+BigInt(total!),BigInt(0)):null;
+ const sum=rawSum!==null&&rawSum<=maxPaisa?rawSum:null;
+ const valid=items.length>0&&sum!==null&&sum>BigInt(0);
+ const tender=!cash.trim()?(cashManaged?sum:null):/^[1-9][0-9]{0,16}$/.test(cash.trim())?BigInt(cash.trim())*BigInt(100):null;
+ const coversInvoice=tender!==null&&sum!==null&&tender>BigInt(0)&&tender<=maxPaisa&&tender>=sum;
+ const changedDay=admitted!==null&&today!==admitted.day, cashDate=changedDay?verifiedDate:today;
+
+ useEffect(()=>{
+  if(!search)return;
+  const abort=new AbortController();
+  const timeout=setTimeout(()=>{
+   void salesFetch("/api/pos/products?query="+encodeURIComponent(search),undefined,undefined,abort.signal)
+    .then(data=>{if(!abort.signal.aborted)setCatalog({query:search,items:data.items});},
+     ()=>{if(!abort.signal.aborted)setCatalog({query:search});});
+  },100);
+  return()=>{clearTimeout(timeout);abort.abort();};
+ },[search]);
+ useEffect(()=>{
+  if(!admitted)return;
+  const timer=setInterval(()=>setToday(cashToday()),1000);
+  return()=>clearInterval(timer);
+ },[admitted]);
+ useLayoutEffect(()=>{
+  if(focusQuantity.current){
+   const input=document.getElementById(quantityId(focusQuantity.current));
+   focusQuantity.current=null;
+   if(input instanceof HTMLInputElement){input.focus();input.select();}
+  }else if(focusSearch.current&&ready&&!busy&&!checking&&!marker){
+   focusSearch.current=false;
+   searchInput.current?.focus();
+  }
+ },[items,ready,busy,checking,marker]);
+ useLayoutEffect(()=>{if(admitted)cashHeading.current?.focus();},[admitted]);
+ useEffect(()=>{
+  if(highlighted)document.getElementById(optionId(highlighted.id))?.scrollIntoView({block:"nearest"});
+ },[highlighted]);
+
+ async function refreshOriginal() {
+  let original:RecoveryMarker|null;
+  try{original=await readMarker();}
+  catch{setReady(false);setError("Sale recovery is unavailable. Reopen the shop screen to check again.");return;}
+  setMarker(original);
+  setReady(true);
+  setRetained(null);
+  setCancelled(false);
+  if(!original){
+   if(marker){setReceipt(null);resetDraft();}
+   return;
+  }
+  if(receipt&&marker?.key===original.key)return;
+  if(receipt){setReceipt(null);resetDraft();}
+  try{
+   const result=await restoreSale(original);
+   setMarker(result.marker);
+   setCancelled(result.outcome.state==="CANCELLED");
+   if(result.outcome.state==="COMMITTED")setReceipt(result.outcome.receipt);
+   setError("");
+  }catch{
+   if(cashManaged)try{
+    const result=await salesFetch("/api/counter-cash/admissions/"+original.key+"?kind=SALE");
+    setRetained(result.retainedSale??null);
+   }catch{/* Keep the original key even if the admission cannot be read. */}
+   setError("The original sale still needs verification. Ask an Admin to check it before collecting cash again.");
+  }
+ }
+
+ async function checkOriginal() {
+  if(running.current||admitted)return;
+  running.current=true;
+  setChecking(true);
+  setError("");
+  try{await refreshOriginal();}
+  finally{running.current=false;setChecking(false);}
+ }
+
+ const checkOnOpen=useEffectEvent(()=>{void checkOriginal();});
+ useEffect(()=>{
+  let active=true;
+  void Promise.resolve().then(()=>{if(active)checkOnOpen();});
+  if(typeof BroadcastChannel==="undefined")return()=>{active=false;};
+  const channel=new BroadcastChannel(saleChannel);
+  channel.onmessage=()=>checkOnOpen();
+  return()=>{active=false;channel.close();};
+ },[]);
+
+ function resetDraft(){
+  focusSearch.current=true;
+  setItems([]);setQuery("");setActiveIndex(-1);setCustomer("");setPhone("");setCash("");setVerifiedDate("");
+ }
+ function add(product:CatalogProduct){
+  const existing=items.some(item=>item.product.id===product.id);
+  if(!existing&&items.length>=50){setError("An invoice can contain up to 50 products.");return;}
+  focusQuantity.current=product.id;
+  setItems(old=>existing?old.map(item=>{
+   if(item.product.id!==product.id)return item;
+   const quantity=wholeQuantity.test(item.quantity)&&BigInt(item.quantity)<maxQuantity?(BigInt(item.quantity)+BigInt(1)).toString():item.quantity;
+   return {...item,quantity};
+  }):[...old,{product,quantity:"1",price:(BigInt(product.sellingPricePaisa)/BigInt(100)).toString(),discount:"0"}]);
+  setQuery("");setActiveIndex(-1);setError("");
+ }
+ function edit(id:string,field:"quantity"|"price"|"discount",value:string){
+  setItems(old=>old.map(item=>item.product.id===id?{...item,[field]:value}:item));
+ }
+ async function createInvoice(withoutPayment=false){
+  if(running.current||marker||!ready||!valid||admitted)return;
+  if(!withoutPayment&&(cashManaged||cash.trim())&&!coversInvoice){setError("Enter a whole-PKR cash amount that covers the invoice total.");return;}
+  running.current=true;
+  setBusy(true);setError("");
+  try{
+   const lines=items.map(item=>({productId:item.product.id,quantity:item.quantity,unitPricePaisa:(BigInt(item.price)*BigInt(100)).toString(),discountPercent:item.discount}));
+   if(cashManaged&&!withoutPayment){
+    const day=cashToday(),value=await prepareCashSale(lines,tender!.toString(),customer.trim(),phone.trim());
+    setToday(cashToday());setVerifiedDate("");setMarker(value.marker);setAdmitted({...value,day});
+   }else{
+    const saved=await submitSale(lines,withoutPayment?null:tender?.toString()??null,customer.trim(),phone.trim());
+    setMarker(saved.marker);setReceipt(saved.outcome.receipt);
+   }
+  }catch{
+   setError("Could not confirm the invoice. Check the original sale before starting another one.");
+   await refreshOriginal();
+  }finally{running.current=false;setBusy(false);notifySaleChange();}
+ }
+ async function saveCash(){
+  if(running.current||!admitted||!coversInvoice||tender===null)return;
+  const day=cashToday();
+  if(day!==today){setToday(day);return;}
+  if(!cashDate||cashDate<admitted.day||cashDate>day){setError("Select the verified date when you received the cash.");return;}
+  running.current=true;
+  setBusy(true);setError("");setAdmitted(null);
+  try{
+   const saved=await submitCashSale(admitted.marker,admitted.command,cashDate,tender.toString());
+   setMarker(saved.marker);setReceipt(saved.outcome.receipt);
+  }catch{
+   setError("Could not confirm the saved invoice. Keep the original sale for verification.");
+   await refreshOriginal();
+  }finally{running.current=false;setBusy(false);notifySaleChange();}
+ }
+ async function done(){
+  if(!marker||running.current)return;
+  running.current=true;
+  setBusy(true);setError("");
+  try{
+   await acknowledgeSale(marker,receipt?.id);
+   setMarker(null);setReceipt(null);setCancelled(false);setRetained(null);resetDraft();notifySaleChange();
+  }catch{setError("Could not close this invoice. Try Done again to check the saved sale.");}
+  finally{running.current=false;setBusy(false);}
+ }
+
  return <>
-  {error&&<p role="alert" className="mb-3 rounded-md border border-danger p-3 text-sm">{error}</p>}
-  {marker&&<section aria-label="Sale recovery" className="mb-4 grid gap-2 rounded-lg border p-4"><strong>{cancelled?"Admin confirmed cancellation":receipt?"Saved sale awaiting acknowledgement":"UNKNOWN sale - replacement blocked"}</strong><p className="break-all text-xs">Operation {marker.key}<br/>Context {marker.context}</p><Button variant="outline" disabled={busy} onClick={()=>{void refresh();}}>Check original operation</Button>{retained&&!receipt&&!cancelled&&<div><p>Server retained the original invoice for Admin verification. Planned tender does not prove payment.</p>{retained.labels.map((v,i)=><p key={i}>{v.name} · {v.quantity} · {displayMoney(v.totalPaisa)}</p>)}<p>Total: {displayMoney(retained.expectedChargePaisa)}. Do not hand over cash again.</p></div>}{cancelled&&<Button disabled={busy} onClick={()=>{void done();}}>Acknowledge Admin cancellation</Button>}</section>}
-  <form aria-label="Make a sale" data-unsaved-changes={items.length>0} onSubmit={e=>{e.preventDefault();if(valid){if(cashManaged&&!cash&&sum!==null)setCash((sum/BigInt(100)).toString());setReview(true);}}} noValidate>
-   <fieldset disabled={!ready||blocked||busy||review} className="grid min-w-0 gap-5 rounded-lg border bg-card p-4 sm:p-6">
-    <Field id="test-sale-product" label="Find Product"><Input id="test-sale-product" role="combobox" aria-expanded={!!query} aria-controls="test-sale-options" autoComplete="off" value={query} onChange={e=>setQuery(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();if(!query.trim())return;const p=catalog.find(p=>[p.name,p.code,p.sizeLabel].join(" ").toLowerCase().includes(query.toLowerCase()));if(p)add(p);}}}/></Field>
-    {query&&<ul id="test-sale-options" role="listbox">{catalog.filter(p=>[p.name,p.code,p.sizeLabel].join(" ").toLowerCase().includes(query.toLowerCase())).map(p=><li key={p.id} role="option" aria-selected={false}><Button variant="ghost" onClick={()=>add(p)}>{p.name} {p.sizeLabel} / {p.code}</Button></li>)}</ul>}
+  {error&&!receipt&&<p role="alert" className="mb-3 rounded-md border border-danger p-3 text-sm">{error}</p>}
+  {!ready&&!checking&&error&&<Button className="mb-3" variant="outline" onClick={()=>void checkOriginal()}>Retry sale recovery</Button>}
+  {checking&&!marker&&<p role="status" className="mb-3 text-sm">Checking for an unfinished sale...</p>}
+  {marker&&!admitted&&!receipt&&<section aria-label="Sale recovery" className="mb-4 grid gap-3 rounded-lg border p-4">
+   <strong>{cancelled?"Admin confirmed cancellation":"Original sale awaiting verification"}</strong>
+   <Button variant="outline" loading={checking} disabled={busy} onClick={()=>void checkOriginal()}>Check original sale</Button>
+   {retained&&!cancelled&&<div>{retained.labels.map((line,index)=><p key={index}>{line.name} · {line.quantity} · {displayMoney(line.totalPaisa)}</p>)}<p>Total: {displayMoney(retained.expectedChargePaisa)}</p></div>}
+   {cashManaged&&!cancelled&&<p className="text-sm">Admin can review this sale in Daily Closing under Resolve Original Cash Outcome.</p>}
+   <details><summary className="cursor-pointer text-sm">Recovery details for Admin</summary><p className="break-all text-xs">Operation {marker.key}<br/>Context {marker.context}</p></details>
+   {cancelled&&<Button loading={busy} disabled={checking} onClick={()=>void done()}>Continue to a new sale</Button>}
+  </section>}
+  <form aria-label="Make a sale" data-unsaved-changes={items.length>0} onSubmit={event=>event.preventDefault()} noValidate>
+   <fieldset disabled={!ready||!!marker||busy||checking} className="grid min-w-0 gap-5 rounded-lg border bg-card p-4 sm:p-6">
+    <Field id="test-sale-product" label="Find Product"><Input ref={searchInput} id="test-sale-product" role="combobox" aria-label="Find Product"
+     aria-expanded={!!options?.length} aria-controls={options?.length?"test-sale-options":undefined} aria-autocomplete="list"
+     aria-activedescendant={highlighted?optionId(highlighted.id):undefined} autoComplete="off" maxLength={120}
+     value={query} onChange={event=>{setQuery(event.target.value);setActiveIndex(-1);}} onKeyDown={event=>{
+      if(event.nativeEvent.isComposing)return;
+      if(event.key==="Enter"){
+       event.preventDefault();
+       const typed=search.toLowerCase(),exact=options?.find(product=>product.code.toLowerCase()===typed||product.name.toLowerCase()===typed);
+       const chosen=highlighted??exact??options?.[0];
+       if(chosen)add(chosen);
+      }else if(event.key==="Escape"&&query){event.preventDefault();setQuery("");setActiveIndex(-1);}
+      else if(options?.length&&(event.key==="ArrowDown"||event.key==="ArrowUp")){
+       event.preventDefault();
+       setActiveIndex(index=>event.key==="ArrowDown"?(index+1)%options.length:index<=0?options.length-1:index-1);
+      }
+     }}/></Field>
+    {search&&catalog.query!==search&&<p role="status" className="text-sm">Finding products...</p>}
+    {search&&catalog.query===search&&!options&&<p role="status" className="text-sm">Search unavailable. Change the query to try again.</p>}
+    {options?.length===0&&<p role="status" className="text-sm">No matching products.</p>}
+    {!!options?.length&&<ul id="test-sale-options" role="listbox" aria-label="Matching products" className="max-h-56 overflow-y-auto">
+     {options.map((product,index)=><li key={product.id} id={optionId(product.id)} role="option" aria-selected={index===activeIndex} className={index===activeIndex?"rounded-md bg-accent":undefined}>
+      <Button variant="ghost" tabIndex={-1} className="w-full justify-start text-left" onClick={()=>add(product)}>{product.name} {product.sizeLabel} / {product.code}</Button>
+     </li>)}
+    </ul>}
     <section className="min-w-0 border-t pt-4"><h2 className="mb-3 text-base font-semibold">Current Items ({items.length})</h2>
      {!items.length?<p className="text-sm text-muted-foreground">Find a product to start this sale.</p>:<ul className="grid min-w-0 divide-y">{items.map((i,n)=><li key={i.product.id} className="grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)_44px] items-start gap-3 py-3 first:pt-0 last:pb-0 md:grid-cols-[minmax(0,1fr)_88px_144px_104px_100px_44px]">
       <p className="col-span-2 break-words font-bold md:col-span-1 md:pt-8">{i.product.name} {i.product.sizeLabel}</p>
       <div className="col-start-1 row-start-2 min-w-0 md:col-start-auto md:row-start-auto"><Field id={"s-discount-"+n} label="Discount %"><Input id={"s-discount-"+n} aria-label={i.product.name+" discount (%), item "+(n+1)} inputMode="numeric" value={i.discount} onChange={e=>edit(i.product.id,"discount",e.target.value)}/></Field></div>
-      <div className="col-span-2 col-start-2 row-start-2 min-w-0 md:col-span-1 md:col-start-auto md:row-start-auto"><Field id={"s-q-"+n} label="Quantity"><div className="flex min-w-0 gap-1"><Button size="sm" variant="outline" className="w-11 px-0" aria-label={"Decrease "+i.product.name+" quantity, item "+(n+1)} disabled={!/^[1-9][0-9]{0,11}$/.test(i.quantity)||BigInt(i.quantity)<=BigInt(1)} onClick={()=>edit(i.product.id,"quantity",(BigInt(i.quantity)-BigInt(1)).toString())}>-</Button><Input id={"s-q-"+n} aria-label={i.product.name+" quantity, item "+(n+1)} inputMode="numeric" value={i.quantity} onChange={e=>edit(i.product.id,"quantity",e.target.value)}/><Button size="sm" variant="outline" className="w-11 px-0" aria-label={"Increase "+i.product.name+" quantity, item "+(n+1)} disabled={!/^[1-9][0-9]{0,11}$/.test(i.quantity)||BigInt(i.quantity)>=BigInt("999999999999")} onClick={()=>edit(i.product.id,"quantity",(BigInt(i.quantity)+BigInt(1)).toString())}>+</Button></div></Field></div>
+      <div className="col-span-2 col-start-2 row-start-2 min-w-0 md:col-span-1 md:col-start-auto md:row-start-auto"><Field id={quantityId(i.product.id)} label="Quantity"><div className="flex min-w-0 gap-1"><Button size="sm" variant="outline" className="w-11 px-0" aria-label={"Decrease "+i.product.name+" quantity, item "+(n+1)} disabled={!wholeQuantity.test(i.quantity)||BigInt(i.quantity)<=BigInt(1)} onClick={()=>edit(i.product.id,"quantity",(BigInt(i.quantity)-BigInt(1)).toString())}>-</Button><Input id={quantityId(i.product.id)} aria-label={i.product.name+" quantity, item "+(n+1)} inputMode="numeric" value={i.quantity} onChange={e=>edit(i.product.id,"quantity",e.target.value)} onKeyDown={e=>{
+       if(e.key!=="Enter"||e.nativeEvent.isComposing)return;
+       e.preventDefault();
+       if(!wholeQuantity.test(i.quantity)){setError("Enter a positive whole quantity for "+i.product.name+".");return;}
+       setError("");searchInput.current?.focus();
+      }}/><Button size="sm" variant="outline" className="w-11 px-0" aria-label={"Increase "+i.product.name+" quantity, item "+(n+1)} disabled={!wholeQuantity.test(i.quantity)||BigInt(i.quantity)>=maxQuantity} onClick={()=>edit(i.product.id,"quantity",(BigInt(i.quantity)+BigInt(1)).toString())}>+</Button></div></Field></div>
       <div className="col-span-3 col-start-1 row-start-3 min-w-0 md:col-span-1 md:col-start-auto md:row-start-auto"><Field id={"s-price-"+n} label="Price (PKR)"><Input id={"s-price-"+n} aria-label={i.product.name+" price (PKR), item "+(n+1)} inputMode="numeric" value={i.price} onChange={e=>edit(i.product.id,"price",e.target.value)}/></Field></div>
       <p className="numeric col-span-3 row-start-4 break-all text-right font-bold md:col-span-1 md:row-start-auto md:pt-9">{totals[n]===null?"Invalid":displayMoney(totals[n]!)}</p><Button variant="ghost" className="sale-remove-button col-start-3 row-start-1 w-11 px-0 md:col-start-auto md:row-start-auto md:mt-7" aria-label={"Remove "+i.product.name} onClick={()=>setItems(old=>old.filter(x=>x!==i))}>×</Button>
      </li>)}</ul>}
     </section>
     <details className="optional-details"><summary>Customer (Optional)</summary><div className="grid gap-3 pb-2 pt-3 sm:grid-cols-2"><Field id="s-customer" label="Customer name (optional)"><Input id="s-customer" value={customer} maxLength={120} autoComplete="off" onChange={e=>setCustomer(e.target.value)}/></Field><Field id="s-phone" label="Customer phone (optional)"><Input id="s-phone" value={phone} maxLength={40} autoComplete="off" onChange={e=>setPhone(e.target.value)}/></Field></div></details>
     <div className="flex justify-between border-t pt-4"><strong>Total</strong><output data-testid="sale-total" className="numeric text-3xl font-bold">{sum===null?"Unavailable":displayMoney(sum.toString())}</output></div>
-    <div className="flex gap-3"><Button type="submit" disabled={!valid}>Create Invoice</Button><Button variant="outline" onClick={()=>{setItems([]);setQuery("");}}>Cancel Sale</Button></div>
+    {!cashManaged&&<Field id="s-cash" label="Cash Tendered (PKR)" hint="Optional.">
+     <Input id="s-cash" inputMode="numeric" maxLength={17} autoComplete="off" value={cash} onChange={event=>setCash(event.target.value)}/>
+    </Field>}
+    {!admitted&&<div className="flex flex-wrap gap-3">
+     <Button disabled={!valid} onClick={()=>void createInvoice()}>Create Invoice</Button>
+     {cashManaged&&<Button variant="ghost" disabled={!valid} onClick={()=>void createInvoice(true)}>Save without payment</Button>}
+     <Button variant="outline" onClick={()=>{resetDraft();setError("");}}>Cancel Sale</Button>
+    </div>}
    </fieldset>
   </form>
-  {review&&<Dialog open title="Review sale" description="Check the total and payment before saving this invoice." onOpenChange={open=>{if(!open&&!busy&&!admitted)setReview(false);}}><div className="grid gap-4"><p>Total: {sum===null?"Unavailable":displayMoney(sum.toString())}</p><Field id="s-cash" label={cashManaged?"Cash Tendered (PKR, planned until handover)":"Cash Received (PKR, optional)"}><Input id="s-cash" inputMode="numeric" autoComplete="off" value={cash} onChange={e=>{setCash(e.target.value);setCashConfirmed(false);}}/></Field><p className="text-sm">Enter cash to record payment and enable refunds. An invoice saved without payment stays unpaid until independently verified.</p>{cashManaged&&(cash!==""||!!admitted)?<><p className="text-sm">Allow cash handover before receiving money. Counting may briefly pause admission.</p>{!admitted?<Button disabled={busy||blocked} onClick={()=>void allowCash()}>Receive Cash</Button>:<><p>Cash admission confirmed for this exact invoice. Confirm the real date after receiving money once.</p><p>Enter the actual tender above. Change: {sum!==null&&/^[1-9][0-9]{0,16}$/.test(cash)&&BigInt(cash)*BigInt(100)>=sum?displayMoney((BigInt(cash)*BigInt(100)-sum).toString()):"Unavailable; actual tender must cover the invoice."}</p><Field id="sale-actual-cash-date" label="Actual Cash Date (Asia/Karachi)"><Input id="sale-actual-cash-date" type="date" value={cashDate} onChange={e=>{setCashDate(e.target.value);setCashConfirmed(false);}}/></Field><label className="flex gap-2"><input type="checkbox" checked={cashConfirmed} onChange={e=>setCashConfirmed(e.target.checked)}/>I verified the actual cash received and change once on {cashDate}. I checked the date if midnight passed.</label><Button disabled={busy||!cashConfirmed||sum===null||!/^[1-9][0-9]{0,16}$/.test(cash)||BigInt(cash)*BigInt(100)<sum} onClick={()=>void saveCash()}>Confirm Cash and Save</Button></>}</>:<Button disabled={busy} onClick={()=>{void submit();}}>Confirm and Save</Button>}<Button variant="outline" disabled={busy||!!admitted} onClick={()=>setReview(false)}>Edit Sale</Button></div></Dialog>}
-  {receipt&&<TestSaleReceipt receipt={receipt} onDone={()=>{void done();}}/>}
+  {busy&&!receipt&&<p role="status" className="mt-3 text-sm">Saving the original sale...</p>}
+  {admitted&&<section aria-label="Receive cash" className="mt-4 grid gap-3 rounded-lg border bg-card p-4">
+   <h2 className="font-semibold" tabIndex={-1} ref={cashHeading}>Receive cash</h2>
+   <p>Collect {sum===null?"the invoice total":displayMoney(sum.toString())} for this invoice.</p>
+   <Field id="s-actual-cash" label="Cash Received (PKR)" hint="Leave blank for exact cash.">
+    <Input id="s-actual-cash" inputMode="numeric" maxLength={17} autoComplete="off" value={cash} onChange={event=>setCash(event.target.value)}/>
+   </Field>
+   <p>Change: {coversInvoice?displayMoney((tender!-sum!).toString()):"Enter enough cash to cover the total."}</p>
+   {changedDay&&<Field id="sale-actual-cash-date" label="Actual Cash Date (Asia/Karachi)">
+    <Input id="sale-actual-cash-date" type="date" min={admitted.day} max={today} value={verifiedDate} onChange={event=>setVerifiedDate(event.target.value)}/>
+   </Field>}
+   <div><Button disabled={busy||!coversInvoice||!cashDate} onClick={()=>void saveCash()}>Cash Received · Save Invoice</Button></div>
+  </section>}
+  {receipt&&<TestSaleReceipt receipt={receipt} settling={busy} actionError={error} onDone={()=>void done()}/>}
  </>;
 }
 export function TestSalesHistory({revisions=false}:{revisions?:boolean}){
  const [revised,setRevised]=useState<RevisedReceipt|null>(null),[originalChoice,setOriginalChoice]=useState<Receipt|null>(null);
  const[items,setItems]=useState<{id:string;number:string;recordedAtMs:string;totalPaisa:string;customerName:string}[]>([]),[error,setError]=useState(""),[receipt,setReceipt]=useState<Receipt|null>(null),[cursor,setCursor]=useState<string|null>(null),[query,setQuery]=useState("");
  const applied=useRef(""),generation=useRef(0);const[loading,setLoading]=useState(false);
+ const [opening,setOpening]=useState<string|null>(null), invoiceRequest=useRef<AbortController|null>(null);
+ useEffect(()=>()=>invoiceRequest.current?.abort(),[]);
+ async function openInvoice(id:string){
+  if(invoiceRequest.current)return;
+  const request=new AbortController();invoiceRequest.current=request;setOpening(id);setError("");setOriginalChoice(null);
+  try{
+   if(revisions){
+    const value=await salesFetch("/api/invoices/"+id+"/receipts",undefined,undefined,request.signal);
+    if(request.signal.aborted)return;
+    if(value.current){setOriginalChoice(value.original);setRevised(value.current);}else setReceipt(value.original);
+   }else{
+    const value=await salesFetch("/api/pos/sales/"+id,undefined,undefined,request.signal);
+    if(!request.signal.aborted)setReceipt(value);
+   }
+  }catch{if(!request.signal.aborted)setError("Could not open the saved invoice. Select View Invoice to try again.");}
+  finally{invoiceRequest.current=null;if(!request.signal.aborted)setOpening(null);}
+ }
  const load=async(next?:string)=>{const filter=next?applied.current:query.trim(),ticket=++generation.current;setLoading(true);try{const params=new URLSearchParams();if(next)params.set("cursor",next);if(filter)params.set("query",filter);const r=await salesFetch("/api/pos/sales"+(params.size?"?"+params.toString():""));if(ticket!==generation.current)return;applied.current=filter;setError("");setItems(old=>next?[...old,...r.items]:r.items);setCursor(r.nextCursor);}catch{if(ticket===generation.current)setError("Saved invoices unavailable.");}finally{if(ticket===generation.current)setLoading(false);}};
  useEffect(()=>{let active=true;const ticket=++generation.current;void salesFetch("/api/pos/sales").then(r=>{if(active&&ticket===generation.current){setItems(r.items);setCursor(r.nextCursor);}}).catch(()=>{if(active&&ticket===generation.current)setError("Saved invoices unavailable.");});return()=>{active=false;};},[]);
- return <><form onSubmit={e=>{e.preventDefault();void load();}} className="mb-4 flex gap-3"><Input aria-label="Find saved invoice or product" placeholder="Search invoice or product" value={query} maxLength={120} onChange={e=>setQuery(e.target.value)}/><Button type="submit" variant="outline">Search</Button></form>{error&&<p role="alert">{error}</p>}<div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr>{["Invoice","Date / Time","Customer","Total","Action"].map(h=><th key={h} className="p-3 text-left">{h}</th>)}</tr></thead><tbody>{items.map(i=><tr key={i.id}><td className="max-w-48 p-3"><InvoiceReference value={i.number}/></td><td>{new Date(Number(i.recordedAtMs)).toLocaleString("en-PK",{timeZone:"Asia/Karachi"})}</td><td>{i.customerName||"Not recorded"}</td><td>{displayMoney(i.totalPaisa)}</td><td><Button variant="outline" size="sm" onClick={async()=>{try{if(revisions){const v=await salesFetch("/api/invoices/"+i.id+"/receipts");setOriginalChoice(v.current?v.original:null);if(v.current)setRevised(v.current);else setReceipt(v.original);}else setReceipt(await salesFetch("/api/pos/sales/"+i.id));}catch{setError("Saved invoice unavailable.");}}}>View Invoice</Button></td></tr>)}</tbody></table></div>{cursor&&<Button disabled={loading} onClick={()=>{void load(cursor);}}>More invoices</Button>}{originalChoice&&<Button variant="outline" onClick={()=>{setRevised(null);setReceipt(originalChoice);setOriginalChoice(null);}}>View Immutable Original</Button>}{revised&&<RevisedSaleReceipt receipt={revised} onDone={()=>setRevised(null)}/ >}{receipt&&<TestSaleReceipt receipt={receipt} onDone={()=>setReceipt(null)}/>}</>;
+ return <><form onSubmit={e=>{e.preventDefault();void load();}} className="mb-4 flex gap-3"><Input aria-label="Find saved invoice or product" placeholder="Search invoice or product" value={query} maxLength={120} onChange={e=>setQuery(e.target.value)}/><Button type="submit" variant="outline">Search</Button></form>{error&&<p role="alert">{error}</p>}{opening&&<p role="status">Opening invoice...</p>}<div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr>{["Invoice","Date / Time","Customer","Total","Action"].map(h=><th key={h} className="p-3 text-left">{h}</th>)}</tr></thead><tbody>{items.map(i=><tr key={i.id}><td className="max-w-48 p-3"><InvoiceReference value={i.number}/></td><td>{new Date(Number(i.recordedAtMs)).toLocaleString("en-PK",{timeZone:"Asia/Karachi"})}</td><td>{i.customerName||"Not recorded"}</td><td>{displayMoney(i.totalPaisa)}</td><td><Button variant="outline" size="sm" loading={opening===i.id} disabled={opening!==null} onClick={()=>void openInvoice(i.id)}>View Invoice</Button></td></tr>)}</tbody></table></div>{cursor&&<Button disabled={loading} onClick={()=>{void load(cursor);}}>More invoices</Button>}{originalChoice&&<Button variant="outline" onClick={()=>{setRevised(null);setReceipt(originalChoice);setOriginalChoice(null);}}>View Immutable Original</Button>}{revised&&<RevisedSaleReceipt receipt={revised} onDone={()=>setRevised(null)}/ >}{receipt&&<TestSaleReceipt receipt={receipt} onDone={()=>setReceipt(null)}/>}</>;
 }

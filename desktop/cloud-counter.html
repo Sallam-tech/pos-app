@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Shop POS Shared Counter</title><link rel="stylesheet" href="setup.css"></head>
+<body class="counter"><main>
+  <h1 id="title">Shared counter sign-in</h1>
+  <p role="alert" id="error"></p>
+  <p role="status" id="sync-status" hidden></p>
+  <form id="sign-in" method="post">
+    <label>Salesperson email<input id="email" type="email" maxlength="254" autocomplete="username" required></label>
+    <label>Password<input id="password" type="password" maxlength="512" autocomplete="current-password" required></label>
+    <button type="submit">Sign in</button>
+  </form>
+  <section id="cart" hidden>
+    <form id="search" method="post">
+      <label>Find product<input id="query" type="search" maxlength="120" required></label>
+      <button type="submit">Search</button>
+    </form>
+    <ul id="results"></ul>
+    <form id="add" method="post" hidden>
+      <p id="chosen"></p>
+      <label>Quantity<input id="quantity" inputmode="numeric" pattern="[1-9][0-9]{0,11}" value="1" required></label>
+      <button type="submit">Add item</button>
+    </form>
+    <h2>Current items</h2><ul id="items"></ul>
+    <button type="button" id="prepare">Check stock and prepare invoice</button>
+    <button type="button" id="open-refunds">Returns and refunds</button>
+    <button type="button" id="open-drawer">Expenses and drawer</button>
+    <button type="button" id="sync-now" hidden>Sync now</button>
+    <button type="button" id="close-allocation" hidden>Close offline allocation</button>
+  </section>
+  <form id="payment" method="post" hidden>
+    <h2>Collect payment</h2><ul id="payment-lines"></ul>
+    <p id="cash-total"></p>
+    <label>Cash received in rupees<input id="tender" inputmode="numeric" pattern="[1-9][0-9]{0,16}" required></label>
+    <button type="submit">Cash received · Save invoice</button>
+    <button type="button" id="cancel-offline" hidden>Cancel before taking cash</button>
+  </form>
+  <section id="receipt" hidden>
+    <h2 id="receipt-shop"></h2><p id="receipt-number"></p><p id="receipt-local" hidden>Saved at the counter · sync pending</p><ul id="receipt-lines"></ul>
+    <p id="receipt-total"></p><p id="change"></p>
+    <div class="counter-actions"><button type="button" id="print">Print</button> <button type="button" id="receipt-done">Done</button></div>
+  </section>
+  <section id="recovery" hidden>
+    <h2>Check the original sale</h2><p>Wait for the original sale to be confirmed before collecting cash again.</p>
+    <button type="button" id="check-sale">Check now</button>
+  </section>
+  <section id="cancelled" hidden><p>The original sale was cancelled.</p><button type="button" id="cancelled-done">Done</button></section>
+  <section id="refunds" hidden>
+    <h2>Find the original invoice</h2>
+    <form id="refund-search" method="post">
+      <label>Invoice number or product name<input id="refund-query" type="search" maxlength="120"></label>
+      <button type="submit">Find invoices</button>
+    </form>
+    <p id="refund-results-status" role="status"></p>
+    <ul id="refund-results"></ul>
+    <form id="refund-items" method="post" hidden>
+      <h3 id="refund-invoice"></h3>
+      <div id="refund-lines"></div>
+      <button type="submit">Review refund</button>
+    </form>
+    <div class="counter-actions"><button type="button" id="refund-back">Back to sale</button></div>
+  </section>
+  <section id="refund-cash" hidden>
+    <h2>Cash refund</h2>
+    <p id="refund-recovery-note" hidden>Check whether the original cash was already handed over before continuing this refund.</p>
+    <ul id="refund-quote-lines"></ul>
+    <p id="refund-total"></p>
+    <p>Keep the returned items for inspection.</p>
+    <button type="button" id="record-refund">Cash handed over · Save refund</button>
+    <button type="button" id="cancel-refund">Cancel before handing over cash</button>
+  </section>
+  <section id="refund-receipt" hidden>
+    <h2>Refund receipt</h2>
+    <p id="refund-receipt-id"></p><p id="refund-receipt-invoice"></p>
+    <p id="refund-receipt-status" hidden>Saved at the counter · sync pending</p>
+    <ul id="refund-receipt-lines"></ul><p id="refund-receipt-total"></p>
+    <p>Returned items are pending inspection.</p>
+    <div class="counter-actions"><button type="button" id="print-refund">Print</button> <button type="button" id="refund-done">Done</button></div>
+  </section>
+  <section id="drawer" hidden>
+    <h2>Expenses and drawer</h2>
+    <p id="drawer-status" role="status"></p>
+    <form id="expense-form" method="post">
+      <h3>Record a cash expense</h3>
+      <label>Description<input id="expense-description" maxlength="160" required></label>
+      <label>Amount in rupees<input id="expense-amount" inputmode="decimal" pattern="[0-9]{1,12}([.][0-9]{1,2})?" required></label>
+      <button type="submit">Save paid expense</button>
+    </form>
+    <form id="drawer-close-form" method="post">
+      <h3>Close today's drawer</h3>
+      <label>Opening float in rupees<input id="drawer-opening" inputmode="numeric" pattern="[0-9]{1,14}" required></label>
+      <label>Cash counted in rupees<input id="drawer-counted" inputmode="numeric" pattern="[0-9]{1,14}" required></label>
+      <label>Note (optional)<input id="drawer-note" maxlength="160"></label>
+      <button type="submit">Save count and close drawer</button>
+    </form>
+    <div class="counter-actions"><button type="button" id="drawer-back">Back to sale</button></div>
+  </section>
+  <button type="button" id="sign-out" hidden>Sign out</button>
+</main><script src="cloud-counter.js"></script></body></html>

@@ -24,7 +24,9 @@ beforeAll(async () => {
 afterAll(async () => { await runtime?.close(); });
 
 test("logged-out callers and the Salesperson are refused on every cloud route", async () => {
-  for (const [route, body] of [["/api/admin/cloud/status", undefined], ["/api/admin/cloud/connect", { code: "0123456789abcdef0123", password: passwords.ADMIN }], ["/api/admin/cloud/disconnect", { password: passwords.ADMIN }], ["/api/admin/cloud/sync-now", {}]] as const) {
+  for (const [route, body] of [["/api/admin/cloud/status", undefined], ["/api/admin/cloud/connect", { code: "0123456789abcdef0123", password: passwords.ADMIN }], ["/api/admin/cloud/disconnect", { password: passwords.ADMIN }], ["/api/admin/cloud/sync-now", {}],
+    ["/api/admin/cloud/owner-start", { email: "owner@example.test", ownerPassword: "secret", password: passwords.ADMIN }],
+    ["/api/admin/cloud/owner-verify", {}], ["/api/admin/cloud/owner-connect", {}], ["/api/admin/cloud/owner-cancel", {}]] as const) {
     const anonymous = await wire(config, route, "ADMIN", [], body);
     expect(anonymous.status, route).toBeGreaterThanOrEqual(400);
     expect(anonymous.status, route).not.toBe(200);
@@ -50,5 +52,11 @@ test("the Admin sees a safe status, and connect needs the right password and a r
   expect((await wire(config, "/api/admin/cloud/connect", "ADMIN", admin, { code: "x", password: passwords.ADMIN, extra: 1 })).status).toBe(400);
   const unconfigured = await wire(config, "/api/admin/cloud/connect", "ADMIN", admin, { code: "0123456789abcdef0123", password: passwords.ADMIN });
   expect(unconfigured.status).toBe(503);
+  const input = { email: "owner@example.test", ownerPassword: "cloud-password" };
+  const invalid = await wire(config, "/api/admin/cloud/owner-start", "ADMIN", admin, { ...input, password: "not the admin password" });
+  expect(invalid.status).not.toBe(200);
+  const unconfiguredOwner = await wire(config, "/api/admin/cloud/owner-start", "ADMIN", admin, { ...input, password: passwords.ADMIN });
+  expect(unconfiguredOwner.status).toBe(503);
+  expect(unconfiguredOwner.body).not.toContain(input.ownerPassword);
   expect(JSON.parse((await wire(config, "/api/admin/cloud/sync-now", "ADMIN", admin, {})).body)).toMatchObject({ state: "NOT_CONFIGURED" });
 });

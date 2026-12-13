@@ -45,9 +45,10 @@ function dispositionInput(input:unknown){
  return {returnId:uuid(o.returnId),lines:o.lines.map(x=>{const l=object(x,["returnLineId","restockQuantity","writeOffQuantity","reason"]),id=uuid(l.returnLineId),restock=count(l.restockQuantity,true),damaged=count(l.writeOffQuantity,true);if(seen.has(id)||restock+damaged<=zero)return deny();seen.add(id);return {returnLineId:id,restockQuantity:restock.toString(),writeOffQuantity:damaged.toString(),reason:text(l.reason,160)};})};
 }
 async function refundQuote(tx:Tx,input:unknown){
- const c=refundInput(input),receipt=await readReceipt(tx,c.invoiceId);if(!receipt.payment)return deny("CONFLICT");
- const payment=await tx.get("SELECT * FROM sale_payments WHERE invoice_id=?",[c.invoiceId]);if(!payment||payment.net_received_m!==BigInt(receipt.totalPaisa))return deny("UNAVAILABLE");
- const modern=(await tx.get("SELECT user_version FROM pragma_user_version"))?.user_version===BigInt(39)||(await tx.get("SELECT user_version FROM pragma_user_version"))?.user_version===BigInt(40)||(await tx.get("SELECT user_version FROM pragma_user_version"))?.user_version===BigInt(41),basis=modern?await invoiceBasis(tx,c.invoiceId):undefined;
+ const c=refundInput(input),version=(await tx.get("SELECT user_version FROM pragma_user_version"))?.user_version;
+ const modern=typeof version==="bigint"&&version>=BigInt(39),basis=modern?await invoiceBasis(tx,c.invoiceId):undefined;
+ const receipt=basis?.original??await readReceipt(tx,c.invoiceId);if(!receipt.payment)return deny("CONFLICT");
+ const payment=basis?basis.payment:await tx.get("SELECT * FROM sale_payments WHERE invoice_id=?",[c.invoiceId]);if(!payment||payment.net_received_m!==BigInt(receipt.totalPaisa))return deny("UNAVAILABLE");
  if(modern&&await tx.get("SELECT q.id FROM invoice_correction_requests q WHERE q.invoice_id=? AND NOT EXISTS(SELECT 1 FROM invoice_correction_operations o WHERE o.request_id=q.id) AND NOT EXISTS(SELECT 1 FROM invoice_correction_cancellations x WHERE x.request_key=q.request_key) LIMIT 1",[c.invoiceId]))return deny("CONFLICT");
  const privateLines=[],lines=[];let total=zero;
  for(const l of c.lines){
@@ -90,8 +91,13 @@ export function createReturnsService(gateway:AuthorizationGateway,schema:37|38|3
   if(op)return {state:"COMMITTED" as const,key,context:ctx,kind:String(op.kind),...(op.return_id?{refund:await publicReturn(tx,String(op.return_id))}:{operationId:String(op.id)})};
   if(cancel)return {state:"CANCELLED" as const,key,context:ctx,kind:String(cancel.kind)};
   const grant=request?await tx.get("SELECT id FROM return_authorizations WHERE request_id=? ORDER BY issued_at_ms DESC LIMIT 1",[request.id]):undefined;
-  let ready=false;if(request&&grant)try{await validGrant(tx,role==="ADMIN"?{role:request.requester_role as Role,principalId:request.requester_role as Role,sessionId:String(request.session_ref)}:actor,request);if((request.kind==="REFUND"?await refundQuote(tx,JSON.parse(String(request.payload_json)).input):await dispositionQuote(tx,JSON.parse(String(request.payload_json)).input)).evidence!==request.evidence_hash)return deny("CONFLICT");ready=true;}catch(e){if(!(e instanceof ReturnError)||e.code!=="CONFLICT")throw e;}
-  return {state:request?(grant?(ready?"APPROVED":"AWAITING_RECONCILIATION"):"AWAITING_APPROVAL"):"UNKNOWN",key,context:ctx,kind:request?String(request.kind):undefined,...(request?.kind==="REFUND"?{quote:JSON.parse(String(request.payload_json)).quote,cashDate:day((await binding(tx,actor)).now)}:{})};
+  let expiresAtMs:string|undefined;
+  if(request&&grant)try{
+   const approval=await validGrant(tx,role==="ADMIN"?{role:request.requester_role as Role,principalId:request.requester_role as Role,sessionId:String(request.session_ref)}:actor,request);
+   if((request.kind==="REFUND"?await refundQuote(tx,JSON.parse(String(request.payload_json)).input):await dispositionQuote(tx,JSON.parse(String(request.payload_json)).input)).evidence!==request.evidence_hash)return deny("CONFLICT");
+   expiresAtMs=String(approval.expires_at_ms);
+  }catch(e){if(!(e instanceof ReturnError)||e.code!=="CONFLICT")throw e;}
+  return {state:request?(grant?(expiresAtMs?"APPROVED":"AWAITING_RECONCILIATION"):"AWAITING_APPROVAL"):"UNKNOWN",key,context:ctx,kind:request?String(request.kind):undefined,...(request?.kind==="REFUND"?{quote:JSON.parse(String(request.payload_json)).quote,cashDate:day((await binding(tx,actor)).now),...(expiresAtMs?{expiresAtMs}:{})}:{})};
  }
  async function prepare(tx:Tx,a:Actor,kind:Kind,key:string,input:unknown){
   const ctx=await context(tx),previous=await savedRequest(tx,key,ctx);
@@ -162,28 +168,48 @@ export function createReturnsService(gateway:AuthorizationGateway,schema:37|38|3
  return Object.freeze({
   context:(r:Request,role:Role)=>scope(r,role,async tx=>({context:await context(tx)})),
   quote:(r:Request,role:Role,input:unknown)=>scope(r,role,async tx=>(await refundQuote(tx,input)).public),
-  invoices:(r:Request,role:Role,query="",cursor?:string)=>scope(r,role,async tx=>{
+  invoices:(r:Request,role:Role,query="",cursor?:string,limit=50)=>scope(r,role,async tx=>{
+   if(!Number.isInteger(limit)||limit<1||limit>50)return deny();
    text(query,120,true);const s=returnSearch(query),t=s.text;
-   // Bill number, sale date, product name/code/size/barcode on any line, or the customer saved on the bill.
-   // An empty search still lists the newest bills (instr(x,'') is 1). Only public sale fields are read.
-   const rows=await tx.all(`SELECT id FROM sales WHERE (instr(pos_lower(invoice_number),?)>0
+   const pivot=cursor===undefined?undefined:await tx.get("SELECT business_date,recorded_at_ms,id FROM sales WHERE id=?",[uuid(cursor)]);
+   if(cursor!==undefined&&!pivot)return deny();
+   const filter=t?`(instr(pos_lower(invoice_number),?)>0
      OR (? IS NOT NULL AND instr(business_date,?)=1)
      OR EXISTS(SELECT 1 FROM sale_lines l LEFT JOIN product_identifiers b ON b.product_id=l.product_id WHERE l.invoice_id=sales.id AND (instr(pos_lower(l.name),?)>0 OR instr(pos_lower(l.code),?)>0 OR instr(pos_lower(l.size_label),?)>0 OR instr(pos_lower(b.value),?)>0))
      OR EXISTS(SELECT 1 FROM invoice_snapshots v WHERE v.invoice_id=sales.id AND (instr(pos_lower(json_extract(v.receipt_json,'$.customerName')),?)>0
-       OR (? IS NOT NULL AND instr(replace(replace(replace(replace(replace(json_extract(v.receipt_json,'$.customerPhone'),' ',''),'-',''),'+',''),'(',''),')',''),?)>0))))
-     AND (? IS NULL OR id<?) ORDER BY id DESC LIMIT 51`,[t,s.date,s.date,t,t,t,t,t,s.phone,s.phone,cursor?uuid(cursor):null,cursor??null]),items=[];
-   for(const row of rows.slice(0,50)){
-    const receipt=await readReceipt(tx,String(row.id)),basis=schema>=39?await invoiceBasis(tx,String(row.id)):undefined,lines=[];
-    const source:NonNullable<Row>[]=basis?.revision?basis.rows.map(l=>({...l,id:l.sale_line_id})):await tx.all("SELECT id,quantity_q,name,unit_payable_m,charged_m FROM sale_lines WHERE invoice_id=? ORDER BY line_no",[row.id]);
-    const details=new Map((await tx.all("SELECT l.id,l.code,l.size_label,b.value AS barcode FROM sale_lines l LEFT JOIN product_identifiers b ON b.product_id=l.product_id WHERE l.invoice_id=?",[row.id])).map(d=>[String(d?.id),d]));
-    for(const l of source){
-     const returned=big((await tx.get("SELECT coalesce(sum(quantity_q),0) AS q FROM return_lines WHERE sale_line_id=?",[l.id]))?.q),d=details.get(String(l.id));
-     const code=d?.code==null?"":String(d.code),sizeLabel=d?.size_label==null?null:String(d.size_label);
-     lines.push({saleLineId:String(l.id),name:String(l.name),code,sizeLabel,quantity:(big(l.quantity_q)/SCALE).toString(),remainingQuantity:((big(l.quantity_q)-returned)/SCALE).toString(),unitPayablePaisa:String(l.unit_payable_m),paidPaisa:receipt.payment?String(l.charged_m):null,matched:lineMatches(s,{name:String(l.name),code,sizeLabel,barcode:d?.barcode==null?null:String(d.barcode)})});
+       OR (? IS NOT NULL AND instr(replace(replace(replace(replace(replace(json_extract(v.receipt_json,'$.customerPhone'),' ',''),'-',''),'+',''),'(',''),')',''),?)>0))))`:"1";
+   const page=await tx.all("SELECT id FROM sales WHERE "+filter+(pivot?" AND (business_date,recorded_at_ms,id)<(?,?,?)":"")+
+    " ORDER BY business_date DESC,recorded_at_ms DESC,id DESC LIMIT ?",[
+     ...(t?[t,s.date,s.date,t,t,t,t,t,s.phone,s.phone]:[]),
+     ...(pivot?[pivot.business_date,pivot.recorded_at_ms,pivot.id]:[]),BigInt(limit+1),
+    ]);
+   const rows=page.slice(0,limit),items=[];
+   const lineData=rows.length?await tx.all(`SELECT l.id,l.invoice_id,l.quantity_q,l.name,l.code,l.size_label,l.unit_payable_m,l.charged_m,b.value AS barcode,
+    (SELECT coalesce(sum(r.quantity_q),0) FROM return_lines r WHERE r.sale_line_id=l.id) AS returned
+    FROM sale_lines l LEFT JOIN product_identifiers b ON b.product_id=l.product_id
+    WHERE l.invoice_id IN (${rows.map(()=>"?").join(",")}) ORDER BY l.invoice_id,l.line_no`,rows.map(row=>row.id)):[];
+   const byInvoice=new Map<string,typeof lineData>();
+   for(const line of lineData){
+    const id=String(line.invoice_id),group=byInvoice.get(id)??[];
+    group.push(line);byInvoice.set(id,group);
+   }
+   for(const row of rows){
+    const id=String(row.id), receipt=await readReceipt(tx,id), originals=byInvoice.get(id)??[], lines=[];
+    const revision=schema>=39?await tx.get("SELECT id FROM invoice_revisions WHERE invoice_id=? ORDER BY revision DESC LIMIT 1",[id]):undefined;
+    const revised=revision?new Map((await tx.all("SELECT sale_line_id,quantity_q,unit_payable_m,charged_m FROM invoice_revision_lines WHERE revision_id=?",[revision.id])).map(line=>[line.sale_line_id,line])):undefined;
+    if(revised&&revised.size!==originals.length)return deny("UNAVAILABLE");
+    for(const line of originals){
+     const revisionLine=revised?.get(line.id);
+     if(revised&&!revisionLine)return deny("UNAVAILABLE");
+     const effective=revisionLine??line,quantity=big(effective.quantity_q),returned=big(line.returned);
+     const name=String(line.name),code=String(line.code),sizeLabel=line.size_label==null?null:String(line.size_label);
+     lines.push({saleLineId:String(line.id),name,code,sizeLabel,quantity:(quantity/SCALE).toString(),remainingQuantity:((quantity-returned)/SCALE).toString(),
+      unitPayablePaisa:String(effective.unit_payable_m),paidPaisa:receipt.payment?String(effective.charged_m):null,
+      matched:lineMatches(s,{name,code,sizeLabel,barcode:line.barcode==null?null:String(line.barcode)})});
     }
     items.push({invoiceId:receipt.id,invoiceNumber:receipt.number,paymentRecorded:!!receipt.payment,businessDate:receipt.businessDate,customerName:receipt.customerName||null,customerPhone:receipt.customerPhone||null,lines});
    }
-   return {items,nextCursor:rows.length>50?String(rows[49].id):null};
+   return {items,nextCursor:page.length>limit?String(rows.at(-1)!.id):null};
   }),
   prepareSalesperson:(r:Request,key:string,input:unknown)=>scope(r,"SALESPERSON",async(tx,a)=>{await prepare(tx,a,"REFUND",uuid(key),input);return terminal(tx,key,await context(tx),a);}),
   executeSalesperson:(r:Request,key:string,confirmation:string,cashDate:string)=>scope(r,"SALESPERSON",async(tx,a)=>{const v=await savedRequest(tx,uuid(key),await context(tx));if(!v||v.requester_role!=="SALESPERSON"||v.kind!=="REFUND")return deny();return execute(tx,a,v,confirmation,cashDate);}),

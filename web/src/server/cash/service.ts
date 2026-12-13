@@ -44,7 +44,8 @@ export function createCashService(gateway:AuthorizationGateway,shopName?:string,
  async function terminal(tx:Tx,key:string,ctx:string){
  if(ctx!==await context(tx))return deny("CONFLICT");const q=await tx.get("SELECT * FROM cash_action_requests WHERE request_key=?",[key]),o=await tx.get("SELECT * FROM cash_action_operations WHERE request_key=?",[key]),c=await tx.get("SELECT * FROM cash_action_cancellations WHERE request_key=?",[key]);
  if(o&&c||q&&q.context!==ctx||c&&c.context!==ctx)return deny("UNAVAILABLE");
- if(o)return {state:"COMMITTED" as const,key,context:ctx,result:verifiedJson(o.result_json,o.result_hash)};
+ if(o&&q)return {state:"COMMITTED" as const,key,context:ctx,action:String(q.action),result:verifiedJson(o.result_json,o.result_hash)};
+ if(o)return deny("UNAVAILABLE");
  if(c)return {state:"CANCELLED" as const,key,context:ctx};
  if(q)return {state:"READY" as const,key,context:ctx,action:String(q.action),input:verifiedJson(q.payload_json,q.payload_hash)};
  return {state:"UNKNOWN" as const,key,context:ctx};
@@ -150,7 +151,12 @@ export function createCashService(gateway:AuthorizationGateway,shopName?:string,
  }
  async function prepareInTransaction(tx:Tx,a:Actor,key:string,ctx:string,action:CashAction,value:unknown){uuid(key);if(ctx!==await context(tx))return deny("CONFLICT");const p=parse(action,value),old=await tx.get("SELECT * FROM cash_action_requests WHERE request_key=?",[key]);if(old){if(old.context!==ctx||old.action!==action||old.payload_json!==canonical(p)||old.payload_hash!==digest(p))return deny("CONFLICT");const t=await terminal(tx,key,ctx);if(t.state==="COMMITTED"||t.state==="CANCELLED")return t;await grant(tx,a,old);return terminal(tx,key,ctx);}if(await tx.get("SELECT request_key FROM cash_action_cancellations WHERE request_key=?",[key]))return deny("CONFLICT");const b=await binding(tx,a);await tx.run("INSERT INTO cash_action_requests VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",[key,key,ctx,action,"ADMIN",a.sessionId,b.credential_version,b.auth_epoch,b.boot,canonical(p),digest(p),b.now]);const q=(await tx.get("SELECT * FROM cash_action_requests WHERE id=?",[key]))!;await grant(tx,a,q);return terminal(tx,key,ctx);}
  return Object.freeze({
- overview:(r:Request,date:string,countId?:string)=>scope(r,"ADMIN",async tx=>{const today=expenseDay();return {context:await context(tx),businessDate:today,summary:await summary(tx,calendar(date),countId),history:await historyRead(tx,date,today),closings:await closingsRead(tx,"2000-01-01",today)};}),
+ overview:(r:Request,date:string,countId?:string)=>scope(r,"ADMIN",async(tx,a)=>{
+  const b=await binding(tx,a),today=expenseDay(Number(b.now)),count=await activeCount(tx,b.now,b.boot);
+  return {context:await context(tx),businessDate:today,summary:await summary(tx,calendar(date),countId),
+   history:await historyRead(tx,date,today),closings:await closingsRead(tx,"2000-01-01",today),
+   activeCount:count?{sessionId:String(count.id),businessDate:String(count.target_date),leaseUntilMs:String(count.lease_until_ms)}:null};
+ }),
  context:(r:Request)=>scope(r,"ADMIN",async tx=>({context:await context(tx),businessDate:expenseDay()}),undefined,true),
  status:(r:Request,role:Role)=>scope(r,role,async(tx,a)=>{const b=await binding(tx,a);return {physicalAdmissionPaused:!!await activeCount(tx,b.now,b.boot)};}),
  summary:(r:Request,date:string,countId?:string)=>scope(r,"ADMIN",tx=>summary(tx,calendar(date),countId)),

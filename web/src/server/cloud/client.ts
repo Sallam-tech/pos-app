@@ -27,6 +27,8 @@ export function createCloudClient(config: ShopCloudConfig, fetcher: typeof fetch
         headers: { apikey: config.publishableKey, "Content-Type": "application/json", Authorization: "Bearer " + (init.token ?? config.publishableKey) },
         body: JSON.stringify(init.body),
         signal: AbortSignal.timeout(init.timeoutMs ?? 30000),
+        redirect: "error",
+        cache: "no-store",
       });
     } catch { throw new CloudError("NETWORK"); }
     let body: unknown = null;
@@ -67,13 +69,15 @@ export function createCloudClient(config: ShopCloudConfig, fetcher: typeof fetch
     /** Adopt a saved device session. `save` must durably store each new refresh token. */
     use(token: string, save: (token: string) => Promise<void>) { refreshToken = token; persist = save; access = undefined; },
     /** First connection: a fresh anonymous user, then the one-time code binds it to the shop. */
-    async enroll(code: string, label: string, save: (token: string) => Promise<void>) {
+    async enroll(code: string, label: string, save: (token: string) => Promise<void>, firstPublisher = false) {
       persist = save;
       const signup = await send("/auth/v1/signup", { body: {} });
       if (signup.status !== 200) throw classify(signup.status);
       await takeSession(signup.body);
-      const claimed = await rpc<{ generation: number; shopName: string }>("pos_claim_device_enrollment", { p_code: code, p_label: label });
-      return { generation: Number(claimed.generation), shopName: String(claimed.shopName) };
+      const method = firstPublisher ? "pos_claim_first_device_enrollment" : "pos_claim_device_enrollment";
+      const claimed = await rpc<{ generation: number; shopName: string }>(method, { p_code: code, p_label: label });
+      if (!claimed || !Number.isSafeInteger(claimed.generation) || claimed.generation < 1 || typeof claimed.shopName !== "string" || !claimed.shopName) throw new CloudError("BUSY");
+      return claimed;
     },
     async status(): Promise<DeviceStatus> {
       const s = await rpc<Record<string, unknown>>("pos_device_status");

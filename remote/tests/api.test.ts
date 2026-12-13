@@ -134,7 +134,7 @@ test("an outage, a refusal and a rate limit are told apart; paging passes the cu
 });
 
 test("the viewer can only call the reviewed owner functions", () => {
-  const source = readFileSync(fileURLToPath(new URL("../src/api.ts", import.meta.url)), "utf8");
+  const source = readFileSync(fileURLToPath(new URL("../../web/src/server/cloud/owner-api.ts", import.meta.url)), "utf8");
   const names = [...source.matchAll(/rpc<[^>]*>\("([a-z_]+)"/g)].map(m => m[1]).sort();
   expect(names).toEqual(["pos_bootstrap_owner", "pos_create_device_enrollment", "pos_owner_devices", "pos_owner_get", "pos_owner_list", "pos_owner_status", "pos_revoke_device"]);
   expect(source).not.toMatch(/pos_publish_batch|service_role|pos_claim_device/);

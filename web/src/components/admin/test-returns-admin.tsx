@@ -1,5 +1,5 @@
 "use client";
-import {useState,useRef} from "react";
+import {useEffect,useState,useRef} from "react";
 import {Button} from "@/components/ui/button";
 import {Input} from "@/components/ui/input";
 import {Card,CardTitle} from "@/components/ui/card";
@@ -13,6 +13,13 @@ export function TestReturnsAdmin({blocked,onChanged}:{blocked:boolean;onChanged:
  const[requests,setRequests]=useState<Pending[]>([]),[saved,setSaved]=useState<{id:string;totalPaisa:string}[]>([]),[detail,setDetail]=useState<Detail|null>(null),[password,setPassword]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState(""),[quantities,setQuantities]=useState<Record<string,{restock:string;damage:string;reason:string}>>({});
  const[key,setKey]=useState(""),[context,setContext]=useState(""),[kind,setKind]=useState("REFUND"),[resolution,setResolution]=useState("NO_CASH_PAID"),[cashDate,setCashDate]=useState(""),[attest,setAttest]=useState(false);
  const running=useRef(false);const[cursor,setCursor]=useState<string|null>(null);
+ useEffect(()=>{
+  const controller=new AbortController();
+  void returnsFetch("/api/admin/returns/requests",undefined,undefined,false,controller.signal)
+   .then(page=>{if(!controller.signal.aborted)setRequests(page.items);},
+    ()=>{if(!controller.signal.aborted)setError("Could not load pending refunds. Use Refresh list to try again.");});
+  return()=>controller.abort();
+ },[]);
  async function action(work:(secret:string)=>Promise<void>){if(running.current)return;running.current=true;setBusy(true);setError("");setNotice("");const secret=password;setPassword("");try{await work(secret);}catch{setError("Action unconfirmed. Preserve the original key. Never repeat a cash handover; reconcile unknown physical facts first.");}finally{running.current=false;setBusy(false);}}
  async function refresh(){setRequests((await returnsFetch("/api/admin/returns/requests")).items);const page=await returnsFetch("/api/admin/returns");setSaved(page.items);setCursor(page.nextCursor);}
  async function select(id:string){const v=await returnsFetch("/api/admin/returns/"+id);setDetail(v);setQuantities(Object.fromEntries(v.lines.map((l:Detail["lines"][number])=>[l.returnLineId,{restock:"0",damage:"0",reason:""}])));}
@@ -21,9 +28,9 @@ export function TestReturnsAdmin({blocked,onChanged}:{blocked:boolean;onChanged:
   <Card><CardTitle>Admin: approve refunds and check returned items</CardTitle><p>An approval lasts 5 minutes. Check the payment first. Never approve a second refund for the same return.</p>
    <Field id="return-authority-password" label="Fresh Admin password"><Input id="return-authority-password" type="password" autoComplete="off" value={password} onChange={e=>setPassword(e.target.value)}/></Field>
    <Button variant="outline" disabled={busy} onClick={()=>{void action(refresh);}}>Refresh list</Button>
-   <ul aria-label="Pending return requests" className="divide-y">{requests.map(r=><li className="space-y-2 py-3" key={r.id}><p className="break-all">{r.id} - {r.requesterRole} - {r.kind}</p>
+   <ul aria-label="Pending return requests" className="divide-y">{requests.map(r=><li className="space-y-2 py-3" key={r.id}>
     {r.intent.quote&&<><strong>{displayInvoiceNumber(r.intent.quote.invoiceNumber)}:{displayMoney(r.intent.quote.totalPaisa)}</strong>{r.intent.quote.lines.map((l,i)=><p key={i}>{l.name} x {l.quantity}: {displayMoney(l.refundPaisa)}</p>)}</>}
-    {r.requesterRole==="SALESPERSON"&&r.kind==="REFUND"&&<Button disabled={busy} onClick={()=>{void action(async secret=>{await returnsFetch("/api/admin/returns/requests/"+r.id+"/approve",{password:secret,decision:"APPROVE"});setNotice("Exact refund authorized. Salesperson must check the current approval before cash handling.");await refresh();});}}>Approve refund</Button>}
+    {r.requesterRole==="SALESPERSON"&&r.kind==="REFUND"&&<Button disabled={busy||!password} onClick={()=>{void action(async secret=>{const approved=await returnsFetch("/api/admin/returns/requests/"+r.id+"/approve",{password:secret,decision:"APPROVE"});if(approved.state!=="APPROVED")throw Error();setNotice("Refund approved. Return to the Salesperson window to finish it.");await refresh();});}}>Approve refund</Button>}
     <Button disabled={busy} variant="outline" onClick={()=>{setKey(r.id);setKind(r.kind);setContext("");setAttest(false);}}>Reconcile this original key</Button>
    </li>)}</ul>
    {cursor&&<Button disabled={busy} variant="outline" onClick={()=>{void action(async()=>{const page=await returnsFetch("/api/admin/returns?cursor="+cursor);setSaved(old=>[...old,...page.items]);setCursor(page.nextCursor);});}}>More saved returns</Button>}

@@ -38,7 +38,7 @@ export interface ReceiveStock extends StockChange { quantity: string; unitBuying
 export interface CorrectStock extends StockChange { targetQuantity: string }
 export interface RepriceStock extends StockChange { buyingPricePaisa: string; confirmAllRemaining: true }
 export interface ProductQuery {
- query?: string; status?: "ALL" | "SELLING" | "STOPPED" | "ARCHIVED";
+ query?: string; status?: "ALL" | "CURRENT" | "SELLING" | "STOPPED" | "ARCHIVED";
  stock?: "ALL" | "AVAILABLE" | "LOW" | "OUT"; cursor?: string; limit?: number;
 }
 
